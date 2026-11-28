@@ -6,10 +6,20 @@ set -euo pipefail
 # Update an existing perfSONAR deployment (container or RPM toolkit) to the
 # latest helper scripts, configuration files, and templates.
 #
-# Version: 1.19.0 - 2026-11-28
+# Version: 1.20.0 - 2026-11-28
 # Author: Shawn McKee, University of Michigan
 # Acknowledgements: Supported by IRIS-HEP and OSG-LHC
 #
+# Version: 1.20.0 - 2026-11-28 (with install-systemd-units.sh 1.10.0)
+#   - Direct units without the node_exporter textfile directory mount
+#     (<base>/state/node-exporter -> /var/lib/prometheus/node-exporter) are
+#     stale; --apply regenerates the unit, which also installs
+#     perfsonar-host-metrics.timer. node_exporter.defaults (synced in phase 2)
+#     now matches the container's unit names and enables the textfile
+#     collector, so host state reaches /node_exporter/metrics.
+#   - The installed copies of perfsonar-health-monitor.sh and
+#     perfsonar-host-metrics.sh in /usr/local/bin are checked against
+#     tools_scripts like perfsonar-auto-update.sh (updated with --apply).
 # Version: 1.19.0 - 2026-11-28 (with install-systemd-units.sh 1.9.0)
 #   - Direct units: with an image that chooses its TLS certificate itself
 #     (label feature "tls-auto"), mounts of /var/www/html and of the host's
@@ -251,7 +261,7 @@ set -euo pipefail
 #   # Non-interactive full update:
 #   update-perfsonar-deployment.sh --apply --restart --yes
 
-VERSION="1.19.0"
+VERSION="1.20.0"
 
 # Captured before parse_args so exec-relaunch can pass identical arguments.
 ORIGINAL_ARGS=()
@@ -1211,6 +1221,10 @@ fix_stale_service_file() {
     if image_has_feature "$img" state-dirs && ! grep -q -- ':/var/lib/perfsonar/lsregistrationdaemon' "$svc"; then
         stale+=("LS registration and pSConfig state not persisted (lost at every restart)")
     fi
+    # install-systemd-units.sh < 1.10.0 (see 1.20.0 notes).
+    if ! grep -q -- ':/var/lib/prometheus/node-exporter' "$svc"; then
+        stale+=("no node_exporter textfile directory mount (host metrics such as time sync, image digest and update results do not reach /node_exporter/metrics)")
+    fi
 
     if [[ ${#stale[@]} -gt 0 ]]; then
         changed "  Service file is out of date:"
@@ -2076,6 +2090,38 @@ check_auto_update() {
     echo
 }
 
+
+# --- Installed helper copies (container only) -------------------------------
+# install-systemd-units.sh copies these to /usr/local/bin; keep them in step
+# with tools_scripts (see 1.20.0 notes). Only checked where installed.
+check_installed_helpers() {
+    [[ "$DEPLOY_TYPE" == "container" ]] || return 0
+    local pair hbin hsrc header=false
+    for pair in "perfsonar-health-monitor.sh:perfSONAR-health-monitor.sh" \
+                "perfsonar-host-metrics.sh:perfSONAR-host-metrics.sh"; do
+        hbin="/usr/local/bin/${pair%%:*}"
+        hsrc="$TOOLS_DIR/${pair#*:}"
+        [[ -f "$hbin" && -f "$hsrc" ]] || continue
+        [[ "$header" == true ]] || { info "Checking installed helper scripts..."; header=true; }
+        if cmp -s "$hsrc" "$hbin"; then
+            ok "  $hbin is current"
+            continue
+        fi
+        changed "  $hbin differs from $hsrc"
+        CHANGES_FOUND=1
+        if [[ "$DRY_RUN" == true ]]; then
+            info "  [DRY-RUN] Would install $hsrc as $hbin"
+        elif [[ "$APPLY" != true ]]; then
+            warn "  Run with --apply to update it."
+        else
+            install -m 0755 "$hsrc" "$hbin"
+            ok "  ✓ Updated $hbin"
+        fi
+    done
+    [[ "$header" == true ]] && echo
+    return 0
+}
+
 # --- Apache log rotation in the running container (container only) ----------
 #
 # The image's policy-rc.d blocks the Apache reload in logrotate's postrotate,
@@ -2232,6 +2278,7 @@ main() {
     check_multinic_arp
     check_psconfig_remotes
     check_auto_update
+    check_installed_helpers
     check_apache_logrotate
     check_exporter_acls
     check_orphaned_volumes

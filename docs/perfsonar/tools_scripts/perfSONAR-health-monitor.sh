@@ -23,6 +23,15 @@ set -euo pipefail
 # Typical recovery time from service failure to restart:
 #   ~3 min (3 failed health checks) + ≤5 min (next monitor run) ≈ ≤8 minutes
 #
+# Metrics: if the node_exporter textfile directory exists
+# (/opt/perfsonar-tp/state/node-exporter, mounted into the testpoint by
+# install-systemd-units.sh >= 1.10.0; override with PERFSONAR_TP_DIR), writes
+# health.prom there: last run, container status seen, restarts in the rate
+# window, and whether the last run wanted to restart but was rate-limited (the
+# ALERT that before only reached the host log file).
+#
+# Version: 1.2.0 - 2026-11-28
+#   - Write health.prom (node_exporter textfile collector).
 # Version: 1.1.0 - 2026-10-09
 #   - Rate-limit restarts: at most MAX_RESTARTS (default 3) within
 #     RESTART_WINDOW seconds (default 3600). A problem a restart cannot fix
@@ -36,7 +45,7 @@ set -euo pipefail
 # Author: OSG perfSONAR deployment tools
 # Acknowledgements: Supported by IRIS-HEP and OSG-LHC
 
-VERSION="1.1.0"
+VERSION="1.2.0"
 CONTAINER="perfsonar-testpoint"
 SERVICE="perfsonar-testpoint.service"
 LOGFILE="/var/log/perfsonar-health-monitor.log"
@@ -44,6 +53,8 @@ STATE_DIR="/var/lib/perfsonar-health-monitor"
 STATE_FILE="$STATE_DIR/restarts"       # one epoch timestamp per restart
 MAX_RESTARTS="${MAX_RESTARTS:-3}"
 RESTART_WINDOW="${RESTART_WINDOW:-3600}"
+TEXTFILE_DIR="${PERFSONAR_TP_DIR:-/opt/perfsonar-tp}/state/node-exporter"
+RATE_LIMITED=0
 
 log() { echo "$(date -Iseconds) [health-monitor v${VERSION}] $*" | tee -a "$LOGFILE"; }
 
@@ -76,6 +87,7 @@ restart_service() {
         log "ALERT: $reason, but $recent restarts already happened in the last $((RESTART_WINDOW / 60)) min — NOT restarting again."
         log "       A restart is not fixing this. Check: podman exec $CONTAINER pscheduler troubleshoot --quick,"
         log "       host DNS (cat /etc/resolv.conf), time sync (chronyc tracking), journalctl -u $SERVICE"
+        RATE_LIMITED=1
         return 0
     fi
 
@@ -135,5 +147,43 @@ case "$health_status" in
         ;;
 
 esac
+
+# ── Metrics (node_exporter textfile collector) ─────────────────────────────────
+write_metrics() {
+    [[ -d "$TEXTFILE_DIR" ]] || return 0
+    local now recent=0 t tmp s
+    now=$(date +%s)
+    if [[ -f "$STATE_FILE" ]]; then
+        while IFS= read -r t; do
+            [[ "$t" =~ ^[0-9]+$ ]] && (( now - t < RESTART_WINDOW )) && recent=$((recent + 1))
+        done < "$STATE_FILE"
+    fi
+    tmp=$(mktemp "$TEXTFILE_DIR/.health.prom.XXXXXX") || return 0
+    {
+        echo "# HELP perfsonar_tp_health_monitor_last_run_timestamp_seconds When perfsonar-health-monitor.sh last ran."
+        echo "# TYPE perfsonar_tp_health_monitor_last_run_timestamp_seconds gauge"
+        echo "perfsonar_tp_health_monitor_last_run_timestamp_seconds $now"
+        echo "# HELP perfsonar_tp_health_monitor_status Container status the health monitor saw (1 for the current one)."
+        echo "# TYPE perfsonar_tp_health_monitor_status gauge"
+        for s in healthy unhealthy starting no-healthcheck missing; do
+            echo "perfsonar_tp_health_monitor_status{status=\"$s\"} $([[ "${health_status:-missing}" == "$s" ]] && echo 1 || echo 0)"
+        done
+        echo "# HELP perfsonar_tp_health_monitor_restarts Restarts by the health monitor within the rate-limit window."
+        echo "# TYPE perfsonar_tp_health_monitor_restarts gauge"
+        echo "perfsonar_tp_health_monitor_restarts $recent"
+        echo "# HELP perfsonar_tp_health_monitor_window_seconds Rate-limit window (at most max_restarts per window)."
+        echo "# TYPE perfsonar_tp_health_monitor_window_seconds gauge"
+        echo "perfsonar_tp_health_monitor_window_seconds $RESTART_WINDOW"
+        echo "# HELP perfsonar_tp_health_monitor_max_restarts Restart limit per window."
+        echo "# TYPE perfsonar_tp_health_monitor_max_restarts gauge"
+        echo "perfsonar_tp_health_monitor_max_restarts $MAX_RESTARTS"
+        echo "# HELP perfsonar_tp_health_monitor_rate_limited 1 if the last run needed a restart but the limit was reached (ALERT)."
+        echo "# TYPE perfsonar_tp_health_monitor_rate_limited gauge"
+        echo "perfsonar_tp_health_monitor_rate_limited $RATE_LIMITED"
+    } > "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$TEXTFILE_DIR/health.prom"
+}
+write_metrics || log "WARNING: could not write $TEXTFILE_DIR/health.prom"
 
 log "=== Health monitor check complete ==="

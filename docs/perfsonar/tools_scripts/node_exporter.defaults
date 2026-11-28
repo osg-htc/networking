@@ -1,16 +1,26 @@
 # node_exporter options for perfSONAR testpoint container
 #
-# This file is mounted into the container by docker-compose at:
+# install-systemd-units.sh mounts this file into the container:
 #   /opt/perfsonar-tp/conf/node_exporter.defaults → /etc/default/node_exporter
+# update-perfsonar-deployment.sh keeps it in step with tools_scripts (with a
+# .bak copy of the old one). OSG images from the "textfile" feature on ship the
+# same options themselves.
 #
-# WORKAROUND: --no-collector.cpufreq
-#   The cpufreq collector in prometheus/procfs v0.10.0 panics with
-#   "slice bounds out of range" on the first scrape when any CPU is offline.
-#   This disables that collector until the container image ships a fixed version.
-#   Bug: https://github.com/prometheus/procfs/issues/537
-#
+# --collector.systemd.unit-include matches this Ubuntu container's unit names
+#   (apache2, owamp-server, twamp-server, postgresql@<ver>-main, pscheduler-*,
+#   psconfig-*, perfsonar-*, osg-*). The perfSONAR package's list is for EL
+#   toolkits (httpd, owamp, postgresql) and missed Apache, TWAMP and PostgreSQL.
+#   "[.]service" instead of "\.service": systemd's EnvironmentFile parsing
+#   drops the backslash.
 # --collector.systemd uses the container's own D-Bus/systemd, where the
-# perfSONAR services run. Do NOT bind-mount the host's /run/dbus into the
-# container: that breaks the container's dbus.socket.
+#   perfSONAR services run. Do NOT bind-mount the host's /run/dbus into the
+#   container: that breaks the container's dbus.socket.
+# --collector.textfile.directory: .prom files from the image
+#   (osg-container.prom) and from host scripts (host.prom, autoupdate.prom,
+#   health.prom) in /opt/perfsonar-tp/state/node-exporter, which
+#   install-systemd-units.sh >= 1.10.0 mounts at /var/lib/prometheus/node-exporter.
+# --no-collector.cpufreq (WORKAROUND): the cpufreq collector in
+#   prometheus/procfs panics with "slice bounds out of range" on the first
+#   scrape when any CPU is offline (https://github.com/prometheus/procfs/issues/537).
 #
-NODE_EXPORTER_OPTS="--no-collector.cpufreq --web.listen-address localhost:9100 --collector.netdev.address-info --collector.sysctl --collector.sysctl.include=net.core.rmem_max --collector.sysctl.include=net.core.rmem_default --collector.sysctl.include=net.core.wmem_max --collector.sysctl.include=net.core.wmem_default --collector.sysctl.include=net.ipv4.tcp_rmem:min,default,max --collector.sysctl.include=net.ipv4.tcp_wmem:min,default,max --collector.sysctl.include=net.ipv4.tcp_no_metrics_save --collector.sysctl.include=net.ipv4.tcp_mtu_probing --collector.sysctl.include-info=net.core.default_qdisc --collector.sysctl.include-info=net.ipv4.tcp_congestion_control --collector.sysctl.include-info=net.ipv4.tcp_available_congestion_control --collector.sysctl.include-info=net.ipv4.tcp_allowed_congestion_control --collector.sysctl.include=net.ipv4.conf.all.arp_ignore --collector.sysctl.include=net.ipv4.conf.all.arp_announce --collector.sysctl.include=net.ipv4.conf.default.arp_filter --collector.sysctl.include=net.ipv4.conf.all.arp_filter --collector.sysctl.include=net.core.netdev_max_backlog --collector.systemd --collector.systemd.unit-include=^(elmond|grafana-server|httpd|logstash|node_exporter|opensearch-dashboards|opensearch|owamp|(perfsonar-.+)|postgresql|(pscheduler-.+)|(psconfig-.+))\.service"
+NODE_EXPORTER_OPTS="--web.listen-address localhost:9100 --no-collector.cpufreq --collector.textfile.directory=/var/lib/prometheus/node-exporter --collector.netdev.address-info --collector.sysctl --collector.sysctl.include=net.core.rmem_max --collector.sysctl.include=net.core.rmem_default --collector.sysctl.include=net.core.wmem_max --collector.sysctl.include=net.core.wmem_default --collector.sysctl.include=net.ipv4.tcp_rmem:min,default,max --collector.sysctl.include=net.ipv4.tcp_wmem:min,default,max --collector.sysctl.include=net.ipv4.tcp_no_metrics_save --collector.sysctl.include=net.ipv4.tcp_mtu_probing --collector.sysctl.include-info=net.core.default_qdisc --collector.sysctl.include-info=net.ipv4.tcp_congestion_control --collector.sysctl.include-info=net.ipv4.tcp_available_congestion_control --collector.sysctl.include-info=net.ipv4.tcp_allowed_congestion_control --collector.sysctl.include=net.ipv4.conf.all.arp_ignore --collector.sysctl.include=net.ipv4.conf.all.arp_announce --collector.sysctl.include=net.ipv4.conf.default.arp_filter --collector.sysctl.include=net.ipv4.conf.all.arp_filter --collector.sysctl.include=net.core.netdev_max_backlog --collector.systemd --collector.systemd.unit-include=^(apache2|httpd|node_exporter|owamp-server|twamp-server|owamp|perfsonar-.+|postgresql|postgresql@.+|pscheduler-.+|psconfig-.+|osg-.+)[.]service"
