@@ -29,13 +29,18 @@
 #     --install-dir PATH   default /opt/perfsonar-tp (or PERFSONAR_TP_DIR)
 #     --stdout             print the metrics instead of writing the file
 #
+# Version: 1.0.1 - 2026-11-28
+#   - perfsonar_tp_container_image_info: "digest" is the registry index
+#     (multi-arch) digest, as the registry and promote-tag.yml show it; the
+#     platform manifest digest is in "manifest_digest". podman lists both
+#     among RepoDigests in no fixed order, so 1.0.0 reported either.
 # Version: 1.0.0 - 2026-11-28
 # Author: OSG perfSONAR deployment tools
 # Acknowledgements: Supported by IRIS-HEP and OSG-LHC
 
 set -uo pipefail
 
-VERSION="1.0.0"
+VERSION="1.0.1"
 INSTALL_DIR="${PERFSONAR_TP_DIR:-/opt/perfsonar-tp}"
 CONTAINER="perfsonar-testpoint"
 STDOUT=false
@@ -73,16 +78,19 @@ metric() {
 }
 
 container_metrics() {
-    local running=0 health="" started="" image="" image_id="" digest="" st
+    local running=0 health="" started="" image="" image_id="" digest="" manifest="" st
     if podman container exists "$CONTAINER" 2>/dev/null; then
         st=$(podman inspect "$CONTAINER" --format \
             '{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.StartedAt.Unix}}|{{.ImageName}}|{{.Image}}' 2>/dev/null || true)
         IFS='|' read -r running health started image image_id <<<"$st"
         [[ "$running" == true ]] && running=1 || running=0
         if [[ -n "$image_id" ]]; then
-            # The registry digest of the image as pulled (first RepoDigest of its repository).
-            digest=$(podman image inspect "$image_id" --format '{{range .RepoDigests}}{{println .}}{{end}}' 2>/dev/null \
-                     | grep -F "${image%:*}@" | head -n1 | sed 's/.*@//')
+            # .Digest is the digest podman pulled by: for a multi-arch tag, the
+            # index digest. RepoDigests also lists the platform manifest digest.
+            digest=$(podman image inspect "$image_id" --format '{{.Digest}}' 2>/dev/null)
+            manifest=$(podman image inspect "$image_id" --format '{{range .RepoDigests}}{{println .}}{{end}}' 2>/dev/null \
+                     | grep -F "${image%:*}@" | sed 's/.*@//' | grep -vxF "${digest:-none}" | head -n1)
+            [[ -n "$manifest" ]] || manifest=$digest
         fi
     fi
     metric perfsonar_tp_container_running gauge "1 if the perfsonar-testpoint container is running." "$running"
@@ -97,8 +105,8 @@ container_metrics() {
         metric perfsonar_tp_container_start_time_seconds gauge "When the perfsonar-testpoint container started." "$started"
     fi
     if [[ -n "$image" ]]; then
-        metric perfsonar_tp_container_image_info gauge "Image the perfsonar-testpoint container runs: tag, local image ID, registry digest." 1 \
-            "image=\"$(esc "$image")\",image_id=\"$(esc "sha256:${image_id#sha256:}")\",digest=\"$(esc "$digest")\""
+        metric perfsonar_tp_container_image_info gauge "Image the perfsonar-testpoint container runs: tag, local image ID, registry index digest, platform manifest digest." 1 \
+            "image=\"$(esc "$image")\",image_id=\"$(esc "sha256:${image_id#sha256:}")\",digest=\"$(esc "$digest")\",manifest_digest=\"$(esc "$manifest")\""
     fi
 }
 
