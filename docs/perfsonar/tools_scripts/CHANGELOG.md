@@ -1,6 +1,32 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+## [Unreleased] - 2026-11-28 (host metrics through node_exporter)
+
+- node_exporter.defaults: the systemd collector's unit filter matches the
+  container's unit names (`apache2`, `owamp-server`, `twamp-server`,
+  `postgresql@<ver>-main`, `osg-*`); before, Apache, TWAMP and PostgreSQL were
+  invisible to central monitoring. Enables the textfile collector
+  (`/var/lib/prometheus/node-exporter`).
+- install-systemd-units.sh 1.10.0: mounts `/opt/perfsonar-tp/state/node-exporter`
+  there and installs `perfSONAR-host-metrics.sh` with
+  `perfsonar-host-metrics.timer` (every minute; `--no-host-metrics` to skip).
+- perfSONAR-host-metrics.sh 1.0.0 (new): writes `host.prom`: container state
+  and image digest, chrony/PTP sync, host units, flowd-go experiment, Let's
+  Encrypt certificate expiry, helper script versions.
+- perfSONAR-auto-update.sh 1.2.0: writes `autoupdate.prom`; failed pulls are
+  counted and make the run unsuccessful.
+- perfSONAR-health-monitor.sh 1.2.0: writes `health.prom`, including the
+  rate-limited ALERT that before only reached the host log file.
+- update-perfsonar-deployment.sh 1.20.0: a unit without the textfile mount is
+  stale (`--apply` regenerates it and installs the timer); checks the installed
+  copies of the health-monitor and host-metrics scripts.
+- install_tools_scripts.sh 1.0.9: fetches perfSONAR-host-metrics.sh.
+
+Works with current production images (node_exporter reads the directory
+whatever the image); OSG images with the `textfile` feature also write
+`osg-container.prom` and ship the same node_exporter options themselves.
+
 ## [Unreleased] - 2026-11-28 (image fixes reach Let's Encrypt hosts; persistent LS registration)
 
 Needs an OSG testpoint image with the label feature `tls-auto` / `state-dirs`

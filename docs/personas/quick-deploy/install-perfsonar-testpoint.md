@@ -632,6 +632,27 @@ ls -la /opt/perfsonar-tp/psconfig
     and the `container_use_dbusd` SELinux boolean is no longer needed. To remove the old mount from an
     existing deployment, run `update-perfsonar-deployment.sh --apply --restart --yes`.
 
+??? tip "Host metrics in node_exporter (time sync, image, updates, certificates)"
+
+    The testpoint's node_exporter also reads `*.prom` files from
+    `/opt/perfsonar-tp/state/node-exporter`, which `install-systemd-units.sh` (1.10.0 and later)
+    mounts at `/var/lib/prometheus/node-exporter`. Central monitoring sees them under
+    `/node_exporter/metrics`, behind the same exporter allow-list:
+
+    | File | Written by | Contents |
+    | :--- | :--- | :--- |
+    | `host.prom` | `perfsonar-host-metrics.timer` (every minute) | container running/health and the image it runs (tag, ID, digest); chrony stratum, offsets, reference (e.g. `PHC0` for PTP) and sync state; whether `ptp4l`, `phc2sys`, `chronyd`, `flowd-go` and the perfSONAR timers are active; flowd-go experiment/activity IDs; Let's Encrypt certificate expiry; helper script versions |
+    | `autoupdate.prom` | `perfsonar-auto-update.sh` | last run, success, pull failures, last update restart |
+    | `health.prom` | `perfsonar-health-monitor.sh` | last run, status seen, restarts in the window, rate-limited ALERT |
+    | `osg-container.prom` | the image, at start | perfSONAR version, OSG build and features, TLS certificate source |
+
+    The metric names start with `perfsonar_tp_`. The stock `node_exporter.defaults` also matches the
+    container's unit names (`apache2`, `twamp-server`, `postgresql@…`), so their states appear as
+    `node_systemd_unit_state`. Existing hosts get all of this with
+    `update-perfsonar-deployment.sh --apply --restart --yes`. To skip the timer, pass
+    `--no-host-metrics` to `install-systemd-units.sh`; to look at the values,
+    run `perfsonar-host-metrics.sh --stdout`.
+
 #### 2) Deploy the container
 
 Download a ready-made compose file (or copy it manually): Browse: [repo
