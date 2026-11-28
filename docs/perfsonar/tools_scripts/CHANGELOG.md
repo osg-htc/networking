@@ -14,6 +14,10 @@
 - perfSONAR-host-metrics.sh 1.0.0 (new): writes `host.prom`: container state
   and image digest, chrony/PTP sync, host units, flowd-go experiment, Let's
   Encrypt certificate expiry, helper script versions.
+  1.0.1: `perfsonar_tp_container_image_info{digest}` is the registry index
+  digest (what the registry and `promote-tag.yml` show); the platform manifest
+  digest moved to `manifest_digest`. 1.0.0 reported either, depending on
+  podman's RepoDigests order.
 - perfSONAR-auto-update.sh 1.2.0: writes `autoupdate.prom`; failed pulls are
   counted and make the run unsuccessful.
 - perfSONAR-health-monitor.sh 1.2.0: writes `health.prom`, including the
