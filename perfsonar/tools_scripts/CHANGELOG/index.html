@@ -2368,7 +2368,11 @@
   <code>perfsonar-host-metrics.timer</code> (every minute; <code>--no-host-metrics</code> to skip).</li>
 <li>perfSONAR-host-metrics.sh 1.0.0 (new): writes <code>host.prom</code>: container state
   and image digest, chrony/PTP sync, host units, flowd-go experiment, Let's
-  Encrypt certificate expiry, helper script versions.</li>
+  Encrypt certificate expiry, helper script versions.
+  1.0.1: <code>perfsonar_tp_container_image_info{digest}</code> is the registry index
+  digest (what the registry and <code>promote-tag.yml</code> show); the platform manifest
+  digest moved to <code>manifest_digest</code>. 1.0.0 reported either, depending on
+  podman's RepoDigests order.</li>
 <li>perfSONAR-auto-update.sh 1.2.0: writes <code>autoupdate.prom</code>; failed pulls are
   counted and make the run unsuccessful.</li>
 <li>perfSONAR-health-monitor.sh 1.2.0: writes <code>health.prom</code>, including the
