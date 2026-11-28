@@ -3633,6 +3633,50 @@ D-Bus. Current compose files and systemd units therefore do <strong>not</strong>
 and the <code>container_use_dbusd</code> SELinux boolean is no longer needed. To remove the old mount from an
 existing deployment, run <code>update-perfsonar-deployment.sh --apply --restart --yes</code>.</p>
 </details>
+<details class="tip">
+<summary>Host metrics in node_exporter (time sync, image, updates, certificates)</summary>
+<p>The testpoint's node_exporter also reads <code>*.prom</code> files from
+<code>/opt/perfsonar-tp/state/node-exporter</code>, which <code>install-systemd-units.sh</code> (1.10.0 and later)
+mounts at <code>/var/lib/prometheus/node-exporter</code>. Central monitoring sees them under
+<code>/node_exporter/metrics</code>, behind the same exporter allow-list:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">File</th>
+<th style="text-align: left;">Written by</th>
+<th style="text-align: left;">Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>host.prom</code></td>
+<td style="text-align: left;"><code>perfsonar-host-metrics.timer</code> (every minute)</td>
+<td style="text-align: left;">container running/health and the image it runs (tag, ID, digest); chrony stratum, offsets, reference (e.g. <code>PHC0</code> for PTP) and sync state; whether <code>ptp4l</code>, <code>phc2sys</code>, <code>chronyd</code>, <code>flowd-go</code> and the perfSONAR timers are active; flowd-go experiment/activity IDs; Let's Encrypt certificate expiry; helper script versions</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>autoupdate.prom</code></td>
+<td style="text-align: left;"><code>perfsonar-auto-update.sh</code></td>
+<td style="text-align: left;">last run, success, pull failures, last update restart</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>health.prom</code></td>
+<td style="text-align: left;"><code>perfsonar-health-monitor.sh</code></td>
+<td style="text-align: left;">last run, status seen, restarts in the window, rate-limited ALERT</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>osg-container.prom</code></td>
+<td style="text-align: left;">the image, at start</td>
+<td style="text-align: left;">perfSONAR version, OSG build and features, TLS certificate source</td>
+</tr>
+</tbody>
+</table>
+<p>The metric names start with <code>perfsonar_tp_</code>. The stock <code>node_exporter.defaults</code> also matches the
+container's unit names (<code>apache2</code>, <code>twamp-server</code>, <code>postgresql@…</code>), so their states appear as
+<code>node_systemd_unit_state</code>. Existing hosts get all of this with
+<code>update-perfsonar-deployment.sh --apply --restart --yes</code>. To skip the timer, pass
+<code>--no-host-metrics</code> to <code>install-systemd-units.sh</code>; to look at the values,
+run <code>perfsonar-host-metrics.sh --stdout</code>.</p>
+</details>
 <h4 id="2-deploy-the-container">2) Deploy the container<a class="headerlink" href="#2-deploy-the-container" title="Permanent link">&para;</a></h4>
 <p>Download a ready-made compose file (or copy it manually): Browse: <a href="https://github.com/osghtc/networking/blob/master/docs/perfsonar/tools_scripts/docker-compose.testpoint.yml">repo
 view</a></p>

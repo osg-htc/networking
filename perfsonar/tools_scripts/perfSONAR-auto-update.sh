@@ -29,7 +29,18 @@
 # Logs:
 #   /var/log/perfsonar-auto-update.log  (appended on every run)
 #
+# Metrics: if the node_exporter textfile directory exists
+# (/opt/perfsonar-tp/state/node-exporter, mounted into the testpoint by
+# install-systemd-units.sh >= 1.10.0; override with PERFSONAR_TP_DIR), writes
+# autoupdate.prom there: last run time and success, pull failures, and when an
+# update last restarted the testpoint. Central monitoring sees it under
+# /node_exporter/metrics.
+#
 # Author: OSG perfSONAR deployment tools
+# Version: 1.2.0 - 2026-11-28
+#   - Write autoupdate.prom (node_exporter textfile collector) when the
+#     textfile directory exists. A failed pull is now counted (it was only
+#     logged) and makes the run unsuccessful.
 # Version: 1.1.0 - 2026-11-28
 #   - Follow the image the testpoint container actually runs instead of always
 #     :production. Before, a host running another tag was restarted every night
@@ -50,6 +61,7 @@ TESTPOINT_CONTAINER="perfsonar-testpoint"
 TESTPOINT_SERVICE="perfsonar-testpoint.service"
 CERTBOT_CONTAINER="certbot"
 CERTBOT_SERVICE="perfsonar-certbot.service"
+TEXTFILE_DIR="${PERFSONAR_TP_DIR:-/opt/perfsonar-tp}/state/node-exporter"
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -78,7 +90,7 @@ detect_testpoint_image() {
     echo "${img:-$DEFAULT_TESTPOINT_IMAGE}"
 }
 
-# Pull an image and return "updated" or "unchanged".
+# Pull an image and return "updated", "unchanged" or "failed" (pull error).
 # Writes pull output to the log file.
 pull_and_check() {
     local image="$1"
@@ -94,7 +106,7 @@ pull_and_check() {
     log "Pulling: $image (current: ${before:0:12})"
     if ! podman pull "$image" >> "$LOGFILE" 2>&1; then
         log "WARNING: pull failed for $image — skipping (network issue?)"
-        echo "unchanged"
+        echo "failed"
         return
     fi
 
@@ -126,8 +138,10 @@ TESTPOINT_IMAGE=$(detect_testpoint_image)
 log "Testpoint image: $TESTPOINT_IMAGE"
 
 TESTPOINT_UPDATED=false
+PULL_FAILURES=0
 result=$(pull_and_check "$TESTPOINT_IMAGE")
 [[ "$result" == "updated" ]] && TESTPOINT_UPDATED=true
+[[ "$result" == "failed" ]] && PULL_FAILURES=$((PULL_FAILURES + 1))
 
 # ── Stale-container check ──────────────────────────────────────────────────────
 # The local tag may already have been updated by an earlier manual pull while
@@ -149,6 +163,7 @@ if podman ps --format "{{.Names}}" 2>/dev/null | grep -qx "$CERTBOT_CONTAINER"; 
     if [[ -n "$CERTBOT_IMAGE" ]]; then
         result=$(pull_and_check "$CERTBOT_IMAGE")
         [[ "$result" == "updated" ]] && CERTBOT_UPDATED=true
+        [[ "$result" == "failed" ]] && PULL_FAILURES=$((PULL_FAILURES + 1))
     fi
 fi
 
@@ -178,6 +193,37 @@ fi
 if [[ "$TESTPOINT_UPDATED" == "false" && "$CERTBOT_UPDATED" == "false" ]]; then
     log "All images up to date — no restart needed"
 fi
+
+# ── Metrics (node_exporter textfile collector) ─────────────────────────────────
+write_metrics() {
+    [[ -d "$TEXTFILE_DIR" ]] || return 0
+    local out="$TEXTFILE_DIR/autoupdate.prom" now last_restart tmp success=1
+    now=$(date +%s)
+    [[ $rc -eq 0 && $PULL_FAILURES -eq 0 ]] || success=0
+    # Keep the previous restart time unless this run restarted the testpoint.
+    last_restart=$(sed -n 's/^perfsonar_tp_autoupdate_last_restart_timestamp_seconds //p' "$out" 2>/dev/null | head -n1 || true)
+    [[ "$TESTPOINT_UPDATED" == true && $rc -eq 0 ]] && last_restart=$now
+    tmp=$(mktemp "$TEXTFILE_DIR/.autoupdate.prom.XXXXXX") || return 0
+    {
+        echo "# HELP perfsonar_tp_autoupdate_last_run_timestamp_seconds When perfsonar-auto-update.sh last ran."
+        echo "# TYPE perfsonar_tp_autoupdate_last_run_timestamp_seconds gauge"
+        echo "perfsonar_tp_autoupdate_last_run_timestamp_seconds $now"
+        echo "# HELP perfsonar_tp_autoupdate_last_run_success 1 if the last run pulled every image and any restart worked."
+        echo "# TYPE perfsonar_tp_autoupdate_last_run_success gauge"
+        echo "perfsonar_tp_autoupdate_last_run_success $success"
+        echo "# HELP perfsonar_tp_autoupdate_pull_failures Image pulls that failed in the last run."
+        echo "# TYPE perfsonar_tp_autoupdate_pull_failures gauge"
+        echo "perfsonar_tp_autoupdate_pull_failures $PULL_FAILURES"
+        if [[ "$last_restart" =~ ^[0-9]+$ ]]; then
+            echo "# HELP perfsonar_tp_autoupdate_last_restart_timestamp_seconds When an image update last restarted the testpoint."
+            echo "# TYPE perfsonar_tp_autoupdate_last_restart_timestamp_seconds gauge"
+            echo "perfsonar_tp_autoupdate_last_restart_timestamp_seconds $last_restart"
+        fi
+    } > "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$out"
+}
+write_metrics || log "WARNING: could not write $TEXTFILE_DIR/autoupdate.prom"
 
 log "=== perfSONAR auto-update check complete ==="
 exit $rc

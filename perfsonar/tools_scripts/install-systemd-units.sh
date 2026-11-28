@@ -43,6 +43,9 @@
 #   --health-monitor      Install perfSONAR-health-monitor.sh and a systemd
 #                         timer that runs every 5 minutes to detect an
 #                         'unhealthy' container and restart it automatically
+#   --no-host-metrics     Do not install perfSONAR-host-metrics.sh and its
+#                         timer (installed by default with the testpoint unit;
+#                         see "Metrics" below).
 #   --image IMAGE         Testpoint image (default: the OSG :production image;
 #                         also settable as PERFSONAR_TP_IMAGE). For trials and
 #                         pinning; perfsonar-auto-update.sh follows whatever
@@ -60,16 +63,34 @@
 # use they are copied from the running container (keeping its current
 # settings), else from the image.
 #
+# Metrics (node_exporter textfile collector):
+#   $INSTALL_DIR/state/node-exporter -> /var/lib/prometheus/node-exporter
+# node_exporter in the container reads *.prom files there (its options come
+# from conf/node_exporter.defaults or, without it, from the image). The image
+# writes osg-container.prom; on the host perfSONAR-host-metrics.sh (timer,
+# every minute) writes host.prom (container and image, chrony/PTP, host units,
+# flowd-go, certificate expiry, script versions), perfsonar-auto-update.sh
+# writes autoupdate.prom and perfsonar-health-monitor.sh writes health.prom.
+# Central monitoring reads them under /node_exporter/metrics.
+#
 # Requirements:
 #   - Root privileges (sudo)
 #   - podman installed
 #   - perfSONAR testpoint scripts in installation directory
 #
 # Author: OSG perfSONAR deployment tools
-# Version: 1.9.0
+# Version: 1.10.0
 # Acknowledgements: Supported by IRIS-HEP and OSG-LHC
 #
 # Version history:
+#   1.10.0 - Mount $INSTALL_DIR/state/node-exporter at
+#           /var/lib/prometheus/node-exporter (node_exporter textfile
+#           collector), and install perfSONAR-host-metrics.sh with
+#           perfsonar-host-metrics.timer (every minute; --no-host-metrics to
+#           skip) so host state (time sync, image digest, update and health
+#           results, certificate expiry) reaches /node_exporter/metrics.
+#         - An installed perfsonar-host-metrics.sh is kept current like the
+#           auto-update and health-monitor scripts.
 #   1.9.0 - With a "tls-auto" image (the image picks the LE certificate
 #           itself): Option B mounts only /etc/letsencrypt (read-only); no
 #           /var/www/html (it hid image files, e.g. host_exporter.wsgi) and no
@@ -177,6 +198,7 @@ FORCE=false
 CONVERT_FROM_COMPOSE=false
 AUTO_UPDATE=false
 HEALTH_MONITOR=false
+HOST_METRICS=true
 TP_IMAGE="${PERFSONAR_TP_IMAGE:-hub.opensciencegrid.org/osg-htc/perfsonar-testpoint:production}"
 # Pinned; update deliberately (perfsonar-auto-update.sh does not track it).
 CERTBOT_IMAGE="docker.io/certbot/certbot:v5.10.0"
@@ -211,6 +233,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --health-monitor)
             HEALTH_MONITOR=true
+            shift
+            ;;
+        --no-host-metrics)
+            HOST_METRICS=false
             shift
             ;;
         --image)
@@ -456,6 +482,10 @@ prepare_host_mounts() {
         done
     fi
 
+    # node_exporter textfile directory (see "Metrics" in the header). The
+    # container (root) and host scripts write here; node_exporter reads it.
+    install -d -m 0755 "$INSTALL_DIR/state" "$INSTALL_DIR/state/node-exporter"
+
     if [[ "$TLS_AUTO" != "true" && ! -x "$INSTALL_DIR/tools_scripts/testpoint-entrypoint-wrapper.sh" ]]; then
         if [[ -f "$INSTALL_DIR/tools_scripts/testpoint-entrypoint-wrapper.sh" ]]; then
             chmod 0755 "$INSTALL_DIR/tools_scripts/testpoint-entrypoint-wrapper.sh"
@@ -485,6 +515,8 @@ build_testpoint_mounts() {
     else
         echo "    NOTE: $INSTALL_DIR/conf/node_exporter.defaults not present; using container defaults"
     fi
+    # Textfile collector directory (host metrics; see header).
+    TP_MOUNTS+=("-v $INSTALL_DIR/state/node-exporter:/var/lib/prometheus/node-exporter:z")
 
     # Site allow-list for the exporter ACLs (OSG image osg-exporter-acl.conf).
     # Without it the image's default list applies.
@@ -803,6 +835,49 @@ if [[ "$HEALTH_MONITOR" != "true" && -f /usr/local/bin/perfsonar-health-monitor.
         chmod 0755 /usr/local/bin/perfsonar-health-monitor.sh
         echo "==> ✓ Updated /usr/local/bin/perfsonar-health-monitor.sh"
     fi
+fi
+
+# ── Host metrics timer (default; --no-host-metrics to skip) ──────────────────
+HOST_METRICS_SCRIPT="$INSTALL_DIR/tools_scripts/perfSONAR-host-metrics.sh"
+HOST_METRICS_BIN="/usr/local/bin/perfsonar-host-metrics.sh"
+if [[ "$HOST_METRICS" == "true" && "$SKIP_SERVICE_UNITS" == "false" ]]; then
+    echo ""
+    echo "==> Installing host metrics timer"
+    if [[ -f "$HOST_METRICS_SCRIPT" ]]; then
+        install -m 0755 "$HOST_METRICS_SCRIPT" "$HOST_METRICS_BIN"
+        echo "==> ✓ Installed $HOST_METRICS_BIN"
+        cat > /etc/systemd/system/perfsonar-host-metrics.service << EOF
+[Unit]
+Description=perfSONAR host metrics for node_exporter (textfile collector)
+After=perfsonar-testpoint.service
+
+[Service]
+Type=oneshot
+ExecStart=$HOST_METRICS_BIN --install-dir $INSTALL_DIR
+Nice=10
+EOF
+        cat > /etc/systemd/system/perfsonar-host-metrics.timer << 'EOF'
+[Unit]
+Description=perfSONAR host metrics, every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+EOF
+        systemctl daemon-reload
+        systemctl enable --now perfsonar-host-metrics.timer >/dev/null 2>&1 && \
+            echo "==> ✓ Enabled perfsonar-host-metrics.timer (writes $INSTALL_DIR/state/node-exporter/host.prom)"
+    else
+        echo "WARNING: $HOST_METRICS_SCRIPT not found — re-run bootstrap (install_tools_scripts.sh) first"
+    fi
+elif [[ -f "$HOST_METRICS_BIN" && -f "$HOST_METRICS_SCRIPT" ]] && ! cmp -s "$HOST_METRICS_SCRIPT" "$HOST_METRICS_BIN"; then
+    # Keep an already-installed copy current (e.g. re-run with --auto-update only).
+    install -m 0755 "$HOST_METRICS_SCRIPT" "$HOST_METRICS_BIN"
+    echo "==> ✓ Updated $HOST_METRICS_BIN"
 fi
 
 # ── Optional: health-monitor timer ────────────────────────────────────────────

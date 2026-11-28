@@ -74,7 +74,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#unreleased-2026-11-28-image-fixes-reach-lets-encrypt-hosts-persistent-ls-registration" class="md-skip">
+        <a href="#unreleased-2026-11-28-host-metrics-through-node_exporter" class="md-skip">
           Skip to content
         </a>
       
@@ -2356,6 +2356,31 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+<h2 id="unreleased-2026-11-28-host-metrics-through-node_exporter">[Unreleased] - 2026-11-28 (host metrics through node_exporter)<a class="headerlink" href="#unreleased-2026-11-28-host-metrics-through-node_exporter" title="Permanent link">&para;</a></h2>
+<ul>
+<li>node_exporter.defaults: the systemd collector's unit filter matches the
+  container's unit names (<code>apache2</code>, <code>owamp-server</code>, <code>twamp-server</code>,
+  <code>postgresql@&lt;ver&gt;-main</code>, <code>osg-*</code>); before, Apache, TWAMP and PostgreSQL were
+  invisible to central monitoring. Enables the textfile collector
+  (<code>/var/lib/prometheus/node-exporter</code>).</li>
+<li>install-systemd-units.sh 1.10.0: mounts <code>/opt/perfsonar-tp/state/node-exporter</code>
+  there and installs <code>perfSONAR-host-metrics.sh</code> with
+  <code>perfsonar-host-metrics.timer</code> (every minute; <code>--no-host-metrics</code> to skip).</li>
+<li>perfSONAR-host-metrics.sh 1.0.0 (new): writes <code>host.prom</code>: container state
+  and image digest, chrony/PTP sync, host units, flowd-go experiment, Let's
+  Encrypt certificate expiry, helper script versions.</li>
+<li>perfSONAR-auto-update.sh 1.2.0: writes <code>autoupdate.prom</code>; failed pulls are
+  counted and make the run unsuccessful.</li>
+<li>perfSONAR-health-monitor.sh 1.2.0: writes <code>health.prom</code>, including the
+  rate-limited ALERT that before only reached the host log file.</li>
+<li>update-perfsonar-deployment.sh 1.20.0: a unit without the textfile mount is
+  stale (<code>--apply</code> regenerates it and installs the timer); checks the installed
+  copies of the health-monitor and host-metrics scripts.</li>
+<li>install_tools_scripts.sh 1.0.9: fetches perfSONAR-host-metrics.sh.</li>
+</ul>
+<p>Works with current production images (node_exporter reads the directory
+whatever the image); OSG images with the <code>textfile</code> feature also write
+<code>osg-container.prom</code> and ship the same node_exporter options themselves.</p>
 <h2 id="unreleased-2026-11-28-image-fixes-reach-lets-encrypt-hosts-persistent-ls-registration">[Unreleased] - 2026-11-28 (image fixes reach Let's Encrypt hosts; persistent LS registration)<a class="headerlink" href="#unreleased-2026-11-28-image-fixes-reach-lets-encrypt-hosts-persistent-ls-registration" title="Permanent link">&para;</a></h2>
 <p>Needs an OSG testpoint image with the label feature <code>tls-auto</code> / <code>state-dirs</code>
 (osg-htc/perfsonar-testpoint-docker, 5.2.6-osg2 and later). With older images
