@@ -3592,6 +3592,10 @@ retain SSH access; the nftables helper derives allow-lists from this file.</p>
 
 <span class="nv">DEFAULT_ROUTE_NIC</span><span class="o">=</span><span class="s2">"bond0.2900"</span>
 </code></pre></div>
+<p>Each <code>NIC_IPV4_ADDROUTE</code> entry is <code>"&lt;prefix&gt; [&lt;next-hop&gt;]"</code> (<code>"-"</code> for none); without a next hop the NIC's IPv4 gateway
+is used. <code>perfSONAR-pbr-nm.sh</code> (1.2.0 and later) installs the route in the main table as well as in the NIC's own table,
+so connections that are not bound to a source address (for example pScheduler contacting the other test participant)
+also use that NIC.</p>
 <p>Use plain ASCII quotes and keep array lengths aligned across sections.</p>
 <h3 id="apply-changes-in-place-default">Apply changes (in-place default)<a class="headerlink" href="#apply-changes-in-place-default" title="Permanent link">&para;</a></h3>
 <div class="admonition warning">

@@ -74,7 +74,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#unreleased-2026-11-28-host-metrics-through-node_exporter" class="md-skip">
+        <a href="#unreleased-2026-11-29-multi-nic-extra-routes-in-the-main-table" class="md-skip">
           Skip to content
         </a>
       
@@ -2356,6 +2356,23 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+<h2 id="unreleased-2026-11-29-multi-nic-extra-routes-in-the-main-table">[Unreleased] - 2026-11-29 (multi-NIC: extra routes in the main table)<a class="headerlink" href="#unreleased-2026-11-29-multi-nic-extra-routes-in-the-main-table" title="Permanent link">&para;</a></h2>
+<ul>
+<li>perfSONAR-pbr-nm.sh 1.2.0: <code>NIC_IPV4_ADDROUTE</code> routes also go into the main
+  table, not only into the NIC's own table (and for the <code>DEFAULT_ROUTE_NIC</code>
+  they were not installed at all). Traffic that is not bound to a source
+  address, such as pScheduler asking the other participant's server for its
+  tools, followed the default route out of the public NIC. Found on
+  psumvm01/02.aglt2.org: private-network throughput tests to MSU failed with
+  "Error getting tools from 10.10.128.31: Connection timed out", while rtt and
+  latency tests, which bind the source address, worked. In-place mode clears a
+  connection's routes first, so each re-run also removed a main-table route
+  added by hand.</li>
+<li>perfSONAR-pbr-nm.sh 1.2.0: an entry given as a prefix only (<code>"10.10.0.0/22"</code>,
+  as in the install guides' example) goes via the NIC's IPv4 gateway; before,
+  it was installed as an on-link route. Format: <code>"&lt;prefix&gt; [&lt;next-hop&gt;]
+  [nmcli route attributes]"</code>.</li>
+</ul>
 <h2 id="unreleased-2026-11-28-host-metrics-through-node_exporter">[Unreleased] - 2026-11-28 (host metrics through node_exporter)<a class="headerlink" href="#unreleased-2026-11-28-host-metrics-through-node_exporter" title="Permanent link">&para;</a></h2>
 <ul>
 <li>node_exporter.defaults: the systemd collector's unit filter matches the
