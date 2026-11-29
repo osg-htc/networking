@@ -1,6 +1,23 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+## [Unreleased] - 2026-11-29 (multi-NIC: extra routes in the main table)
+
+- perfSONAR-pbr-nm.sh 1.2.0: `NIC_IPV4_ADDROUTE` routes also go into the main
+  table, not only into the NIC's own table (and for the `DEFAULT_ROUTE_NIC`
+  they were not installed at all). Traffic that is not bound to a source
+  address, such as pScheduler asking the other participant's server for its
+  tools, followed the default route out of the public NIC. Found on
+  psumvm01/02.aglt2.org: private-network throughput tests to MSU failed with
+  "Error getting tools from 10.10.128.31: Connection timed out", while rtt and
+  latency tests, which bind the source address, worked. In-place mode clears a
+  connection's routes first, so each re-run also removed a main-table route
+  added by hand.
+- perfSONAR-pbr-nm.sh 1.2.0: an entry given as a prefix only (`"10.10.0.0/22"`,
+  as in the install guides' example) goes via the NIC's IPv4 gateway; before,
+  it was installed as an on-link route. Format: `"<prefix> [<next-hop>]
+  [nmcli route attributes]"`.
+
 ## [Unreleased] - 2026-11-28 (host metrics through node_exporter)
 
 - node_exporter.defaults: the systemd collector's unit filter matches the

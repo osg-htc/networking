@@ -26,6 +26,19 @@
 #     configured with their own routing tables and source-based rules.
 #
 # Author: Shawn McKee - University of Michigan <smckee@umich.edu>
+# Version: 1.2.0 - Nov 29 2026
+#   - NIC_IPV4_ADDROUTE routes also go into the MAIN table (before: only into
+#     the NIC's own table, and for the DEFAULT_ROUTE_NIC not at all). Traffic
+#     not bound to a source address followed the default route out of the
+#     public NIC: on psumvm01/02.aglt2.org a private-network throughput test to
+#     MSU failed with "Error getting tools from 10.10.128.31: Connection timed
+#     out" (pScheduler asks the other participant's server for its tools
+#     without binding), while rtt/latency, which bind the source, worked.
+#     In-place mode clears a connection's routes first, so every re-run also
+#     removed a main-table route added by hand.
+#   - A NIC_IPV4_ADDROUTE given as a prefix only ("10.10.0.0/22", as in the
+#     install guide's example) goes via the NIC's IPv4 gateway; before, it was
+#     installed as an on-link route.
 # Version: 1.1.0 - Oct 12 2026
 #   - Multi-NIC hosts: write /etc/sysctl.d/90-perfsonar-multinic.conf
 #     (arp_ignore=1, arp_announce=2, rp_filter=2), apply it and send
@@ -1437,6 +1450,48 @@ get_conn_for_device() {
 # Side effects: creates/edits nmcli connection settings, may create routing
 # table entries, and brings the connection up. Relies on the arrays loaded
 # from the config file and validated by validate_config().
+add_ipv4_addroute() {
+    # Install the NIC's extra IPv4 route (NIC_IPV4_ADDROUTE, "-" = none), e.g. the
+    # other site's private range via the private gateway. Format:
+    #   "<prefix> [<next-hop>] [nmcli route attributes...]"
+    # A prefix without a next hop goes via the NIC's IPv4 gateway.
+    # The route goes into the MAIN table, so that traffic not bound to a source
+    # address also leaves through this NIC (pScheduler asking the other
+    # participant's server for its tools, iperf3/owping control connections),
+    # and, for a non-default NIC, also into the NIC's own table for traffic
+    # sourced from its address. Before 1.2.0 it went only into the NIC's table,
+    # so such unbound traffic followed the default route out of the wrong NIC.
+    local conn=$1 nic=$2 addroute=$3 gw=$4 table_id=${5:-}
+    local IFS=' '   # the script sets IFS without a space; split the entry on spaces
+    [[ -z "$addroute" || "$addroute" == "-" ]] && return 0
+    local -a parts
+    read -r -a parts <<< "$addroute"
+    local prefix=${parts[0]} nexthop="" rest=""
+    if [[ ${#parts[@]} -gt 1 && "${parts[1]}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+        nexthop=${parts[1]}
+        rest="${parts[*]:2}"
+    else
+        [[ -n "$gw" && "$gw" != "-" ]] && nexthop=$gw
+        rest="${parts[*]:1}"
+    fi
+    local -a tables=(main)
+    [[ -n "$table_id" ]] && tables+=("$table_id")
+    local t spec
+    for t in "${tables[@]}"; do
+        spec="$prefix${nexthop:+ $nexthop}${rest:+ $rest}"
+        [[ "$t" != main ]] && spec+=" table=$t"
+        echo "  - ${nic}: static route $prefix${nexthop:+ via $nexthop} in table $t" | tee -a "$LOG_FILE"
+        if ! run_cmd nmcli con mod "$conn" +ipv4.routes "$spec"; then
+            log "nmcli failed to add IPv4 route '$spec' for $conn; falling back to ip route"
+            if [[ -n "$nexthop" ]]; then
+                run_cmd ip route replace "$prefix" via "$nexthop" dev "$nic" table "$t" || log "Fallback: failed to add IPv4 route $prefix (table $t) for $nic (may need manual intervention)"
+            else
+                run_cmd ip route replace "$prefix" dev "$nic" table "$t" || log "Fallback: failed to add IPv4 route $prefix (table $t) for $nic (may need manual intervention)"
+            fi
+        fi
+    done
+}
+
 configure_nic() {
     # Configure a single NIC's NetworkManager connection and routing rules
     local idx=$1
@@ -1513,6 +1568,7 @@ configure_nic() {
                 run_cmd ip -6 route replace default via "$ipv6_gw" dev "$nic" || handle_error "Failed to set fallback IPv6 default route for $nic"
             fi
         fi
+        add_ipv4_addroute "$conn" "$nic" "$ipv4_addroute" "$ipv4_gw"
     else
         echo "  - Non-default NIC: static IPv4 route with source-based routing rules on table $table_id for $nic" | tee -a "$LOG_FILE"
         if ! run_cmd nmcli con mod "$conn" +ipv4.routes "0.0.0.0/0 $ipv4_gw table=$table_id"; then
@@ -1520,14 +1576,7 @@ configure_nic() {
             run_cmd ip route replace default via "$ipv4_gw" dev "$nic" table "$table_id" || handle_error "Failed to set fallback IPv4 route for $nic"
         fi
 
-        if [[ "$ipv4_addroute" != "-" ]]; then
-            echo "  - ${nic} adding static route to table $table_id for $ipv4_addroute" | tee -a "$LOG_FILE"
-            if ! run_cmd nmcli con mod "$conn" +ipv4.routes "$ipv4_addroute table=$table_id"; then
-                log "nmcli failed to add custom IPv4 route for $conn; falling back to ip route"
-                # shellcheck disable=SC2086
-                run_cmd ip route replace $ipv4_addroute table "$table_id" || log "Fallback: failed to add custom IPv4 route for $nic (may need manual intervention)"
-            fi
-        fi
+        add_ipv4_addroute "$conn" "$nic" "$ipv4_addroute" "$ipv4_gw" "$table_id"
 
         if [[ "$ipv6_addr" != "-" ]]; then
             echo "  - Non-default NIC: static IPv6 route with source-based routing rules on table $table_id for $nic" | tee -a "$LOG_FILE"

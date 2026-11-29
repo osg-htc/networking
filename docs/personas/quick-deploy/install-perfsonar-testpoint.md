@@ -329,6 +329,11 @@ NIC_IPV6_GWS=(
 DEFAULT_ROUTE_NIC="bond0.2900"
 ```
 
+Each `NIC_IPV4_ADDROUTE` entry is `"<prefix> [<next-hop>]"` (`"-"` for none); without a next hop the NIC's IPv4 gateway
+is used. `perfSONAR-pbr-nm.sh` (1.2.0 and later) installs the route in the main table as well as in the NIC's own table,
+so connections that are not bound to a source address (for example pScheduler contacting the other test participant)
+also use that NIC.
+
 Use plain ASCII quotes and keep array lengths aligned across sections.
 
 ### Apply changes (in-place default)
