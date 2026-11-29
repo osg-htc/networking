@@ -1,6 +1,20 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+## [Unreleased] - 2026-11-29 (multi-NIC: config generation keeps private NICs)
+
+- perfSONAR-pbr-nm.sh 1.2.1: `--generate-config-auto` skipped a private NIC
+  set up by this script, because its gateway is only in the NIC's own table
+  (`0.0.0.0/0 <gw> table=30x`, `ipv4.never-default yes`), not in
+  `ipv4.gateway` or the main table. On psumvm01-03.aglt2.org the generated
+  config listed only the public NIC. A default route in the connection's static
+  routes or in any kernel table now counts as the NIC's gateway, as does the
+  next hop of the NIC's extra route when it is on the NIC's subnet.
+- perfSONAR-pbr-nm.sh 1.2.1: `--generate-config-auto` writes the connection's
+  extra IPv4 route as `NIC_IPV4_ADDROUTE` (before: always `"-"`, so re-running
+  the script on a generated config removed the route). One route per NIC;
+  further routes and routes without a next hop are logged as warnings.
+
 ## [Unreleased] - 2026-11-29 (multi-NIC: extra routes in the main table)
 
 - perfSONAR-pbr-nm.sh 1.2.0: `NIC_IPV4_ADDROUTE` routes also go into the main

@@ -26,6 +26,20 @@
 #     configured with their own routing tables and source-based rules.
 #
 # Author: Shawn McKee - University of Michigan <smckee@umich.edu>
+# Version: 1.2.1 - Nov 29 2026
+#   - --generate-config-auto kept only NICs with ipv4/ipv6.gateway set or a
+#     default route in the main table. A private NIC configured by this script
+#     has its gateway only in its own table ("0.0.0.0/0 <gw> table=30x",
+#     ipv4.never-default yes), so it was skipped, and re-generating the config
+#     on psumvm01-03.aglt2.org dropped the private NIC. A default route in the
+#     connection's static routes or in any kernel table now counts, and so
+#     does the next hop of the NIC's extra route when it is on the NIC's
+#     subnet (psumvm03: only a hand-added "10.10.128.0/20 10.10.1.2").
+#   - --generate-config-auto writes the connection's extra IPv4 route (other
+#     than the default) as NIC_IPV4_ADDROUTE instead of "-", so re-running the
+#     script on the generated config keeps it (in-place mode clears ipv4.routes
+#     and re-adds only what the config lists). NIC_IPV4_ADDROUTE holds one
+#     route per NIC: further routes and routes without a next hop are logged.
 # Version: 1.2.0 - Nov 29 2026
 #   - NIC_IPV4_ADDROUTE routes also go into the MAIN table (before: only into
 #     the NIC's own table, and for the DEFAULT_ROUTE_NIC not at all). Traffic
@@ -153,7 +167,8 @@ Note:
     --generate-config-auto will skip NICs that do not have either an IPv4 or
     IPv6 gateway (i.e., management-only NICs) to avoid creating non-functional
     NM connection files unless they are explicitly set as DEFAULT_ROUTE_NIC
-    or provided with a gateway.
+    or provided with a gateway. A default route in the NIC's own routing
+    table (a private NIC set up by this script) counts as a gateway.
 EOF
 }
 
@@ -571,6 +586,60 @@ generate_config_from_system() {
             fi
         fi
 
+        # A private NIC configured by this script has its gateway only in its own
+        # table ("0.0.0.0/0 <gw> table=30x" with ipv4.never-default yes), so neither
+        # ipv4.gateway nor a main-table default route shows it. Check the
+        # connection's static routes, then default routes in all kernel tables,
+        # before treating the NIC as one without a gateway.
+        local -a nm_routes4=() nm_routes6=() extra4=()
+        if [ -n "${connname:-}" ] && [ "$connname" != "--" ]; then
+            mapfile -t nm_routes4 < <(_nm_route_list "$connname" ipv4)
+            mapfile -t nm_routes6 < <(_nm_route_list "$connname" ipv6)
+        fi
+        if [ -z "$gw4" ] || ! is_ipv4 "${gw4:-}"; then
+            gtmp=$(printf '%s\n' "${nm_routes4[@]:-}" | awk '$1=="0.0.0.0/0" && NF>=2 {print $2; exit}') || true
+            [ -z "$gtmp" ] && { gtmp=$(ip -4 route show default dev "$dev" table all 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via") {print $(i+1); exit}}') || true; }
+            if [ -n "$gtmp" ] && is_ipv4 "$gtmp"; then
+                gw4="$gtmp"; log "Guessed IPv4 gateway for $dev from a policy-table default route: $gw4"
+            fi
+        fi
+        if [ -z "$gw6" ] || ! is_ipv6 "${gw6:-}"; then
+            gtmp=$(printf '%s\n' "${nm_routes6[@]:-}" | awk '$1=="::/0" && NF>=2 {print $2; exit}') || true
+            [ -z "$gtmp" ] && { gtmp=$(ip -6 route show default dev "$dev" table all 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via") {print $(i+1); exit}}') || true; }
+            if [ -n "$gtmp" ] && is_ipv6 "$gtmp"; then
+                gw6="$gtmp"; log "Guessed IPv6 gateway for $dev from a policy-table default route: $gw6"
+            fi
+        fi
+
+        # Keep the connection's extra IPv4 route (other than the default) as
+        # NIC_IPV4_ADDROUTE: in-place mode clears ipv4.routes and re-adds only what
+        # the config lists, so a generated "-" would drop it on the next run. The
+        # same route in the main table and in the NIC's table counts once.
+        local addroute4="-"
+        mapfile -t extra4 < <(printf '%s\n' "${nm_routes4[@]:-}" | awk '
+            $1 == "" || $1 == "0.0.0.0/0" { next }
+            $2 !~ /^[0-9]+(\.[0-9]+)+$/ || $2 == "0.0.0.0" { print "onlink " $1; next }
+            !seen[$1 " " $2]++ { print $1 " " $2 }') || true
+        local r
+        for r in "${extra4[@]:-}"; do
+            [ -z "$r" ] && continue
+            if [ "${r%% *}" = "onlink" ]; then
+                log "WARNING: $dev route ${r#onlink } has no next hop; not carried into NIC_IPV4_ADDROUTE (an entry without a next hop goes via the NIC gateway)"
+            elif [ "$addroute4" = "-" ]; then
+                addroute4="$r"; log "Extra IPv4 route on $dev kept as NIC_IPV4_ADDROUTE: $addroute4"
+            else
+                log "WARNING: $dev has another IPv4 route ($r); NIC_IPV4_ADDROUTE holds one route per NIC, so only '$addroute4' is kept"
+            fi
+        done
+        # A NIC with no gateway anywhere but an extra route via a next hop on its
+        # own subnet (a hand-added private route): that next hop is its gateway.
+        if { [ -z "$gw4" ] || ! is_ipv4 "${gw4:-}"; } && [ "$addroute4" != "-" ] && [ "$ipv4_addr" != "-" ]; then
+            gtmp=${addroute4#* }
+            if is_ipv4 "$gtmp" && in_same_subnet "$gtmp" "$ipv4_addr" "$ipv4_prefix"; then
+                gw4="$gtmp"; log "Guessed IPv4 gateway for $dev from the next hop of its extra route: $gw4"
+            fi
+        fi
+
         [ -z "$gw4" ] && gw4="-"
         [ -z "$gw6" ] && gw6="-"
 
@@ -594,7 +663,7 @@ generate_config_from_system() {
         NIC_IPV4_ADDRS+=("$ipv4_addr")
         NIC_IPV4_PREFIXES+=("$ipv4_prefix")
         NIC_IPV4_GWS+=("$gw4")
-        NIC_IPV4_ADDROUTE+=("-")
+        NIC_IPV4_ADDROUTE+=("$addroute4")
         NIC_IPV6_ADDRS+=("$ipv6_addr")
         NIC_IPV6_PREFIXES+=("$ipv6_prefix")
         NIC_IPV6_GWS+=("$gw6")
@@ -1323,6 +1392,13 @@ RESOLV_SEARCH=""
 
 # Print the values of a multi-valued nmcli field ("a | b", "a,b" or one per line)
 # as a space-separated list.
+# _nm_route_list <connection> <ipv4|ipv6>: the connection's static routes, one
+# per line as "<prefix> [<next-hop>] [metric] [attributes]". nmcli -g joins them
+# with ", " and escapes the colons of IPv6 addresses with a backslash.
+_nm_route_list() {
+    nmcli -g "$2.routes" connection show "$1" 2>/dev/null | tr -d '\r' | sed -e 's/\\:/:/g' -e 's/, /\n/g' | awk 'NF' || true
+}
+
 _nm_values() {
     tr '|,' '\n\n' | sed -e 's/\\:/:/g' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | grep -v '^--$' | grep -v '^$' | paste -sd' ' - || true
 }
