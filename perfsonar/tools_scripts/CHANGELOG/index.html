@@ -74,7 +74,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#unreleased-2026-11-29-multi-nic-extra-routes-in-the-main-table" class="md-skip">
+        <a href="#unreleased-2026-11-29-multi-nic-config-generation-keeps-private-nics" class="md-skip">
           Skip to content
         </a>
       
@@ -2356,6 +2356,20 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+<h2 id="unreleased-2026-11-29-multi-nic-config-generation-keeps-private-nics">[Unreleased] - 2026-11-29 (multi-NIC: config generation keeps private NICs)<a class="headerlink" href="#unreleased-2026-11-29-multi-nic-config-generation-keeps-private-nics" title="Permanent link">&para;</a></h2>
+<ul>
+<li>perfSONAR-pbr-nm.sh 1.2.1: <code>--generate-config-auto</code> skipped a private NIC
+  set up by this script, because its gateway is only in the NIC's own table
+  (<code>0.0.0.0/0 &lt;gw&gt; table=30x</code>, <code>ipv4.never-default yes</code>), not in
+  <code>ipv4.gateway</code> or the main table. On psumvm01-03.aglt2.org the generated
+  config listed only the public NIC. A default route in the connection's static
+  routes or in any kernel table now counts as the NIC's gateway, as does the
+  next hop of the NIC's extra route when it is on the NIC's subnet.</li>
+<li>perfSONAR-pbr-nm.sh 1.2.1: <code>--generate-config-auto</code> writes the connection's
+  extra IPv4 route as <code>NIC_IPV4_ADDROUTE</code> (before: always <code>"-"</code>, so re-running
+  the script on a generated config removed the route). One route per NIC;
+  further routes and routes without a next hop are logged as warnings.</li>
+</ul>
 <h2 id="unreleased-2026-11-29-multi-nic-extra-routes-in-the-main-table">[Unreleased] - 2026-11-29 (multi-NIC: extra routes in the main table)<a class="headerlink" href="#unreleased-2026-11-29-multi-nic-extra-routes-in-the-main-table" title="Permanent link">&para;</a></h2>
 <ul>
 <li>perfSONAR-pbr-nm.sh 1.2.0: <code>NIC_IPV4_ADDROUTE</code> routes also go into the main
