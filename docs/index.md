@@ -82,8 +82,7 @@ other sources. All measurements are available via streaming APIs and dashboards:
 
 - **[Analytics Platform](osg-network-analytics.md)** - ElasticSearch/Kibana/Jupyter for analyzing measurements
 
-!!! note "MaDDash Deprecation" The legacy MaDDash instance at maddash.aglt2.org is deprecated. Use WLCG Grafana
-dashboards instead.
+- **[perfSONAR Mesh Dashboards](https://maddash.aglt2.org/)** - Grafana dashboards for the OSG/WLCG test meshes (packet loss, throughput and traceroute matrices, regenerated automatically when a mesh changes), plus a [data freshness](https://maddash.aglt2.org/d/maddash-data-freshness) view of hosts whose results have stopped arriving. These replaced the retired MaDDash software at the same address.
 
 ## Support and Feedback
 
