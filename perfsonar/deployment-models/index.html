@@ -2549,6 +2549,11 @@ each focused on specific set of tests. The following deployment options are curr
 <li>Less resource intensive for both memory and I/O capacity</li>
 <li>Container-based updates and management</li>
 <li>Recommended for most OSG/WLCG sites</li>
+<li><strong>Cons:</strong></li>
+<li>Measurements are not stored locally (they go to the central measurement archive)</li>
+<li>No local web interface for configuration or adding local tests</li>
+<li>Results reach the central archive like a toolkit's and appear on the
+  <a href="https://maddash.aglt2.org/">perfSONAR mesh dashboards</a>.</li>
 </ul>
 <h3 id="toolkit-rpm-based">Toolkit (RPM-based)<a class="headerlink" href="#toolkit-rpm-based" title="Permanent link">&para;</a></h3>
 <p><strong>Installation guide:</strong> <a href="../../personas/quick-deploy/install-perfsonar-toolkit/">Install perfSONAR Toolkit</a></p>
@@ -2560,13 +2565,6 @@ each focused on specific set of tests. The following deployment options are curr
 <li>Suitable for sites with specific data retention or regulatory requirements</li>
 </ul>
 <p><strong>See the <a href="../../personas/quick-deploy/landing/">deployment comparison</a> for detailed feature comparison.</strong></p>
-<ul>
-<li>Cons</li>
-</ul>
-<div class="highlight"><pre><span></span><code>* Measurements are not stored locally
-* No web interface to use for configuration or adding local tests
-* Unable to show results in MaDDash
-</code></pre></div>
 <p>While sites are free to choose whatever deployment method they want, we would like to strongly recommend the use of
 perfSONAR's containerized testpoint. This method was chosen as a "best practice" recommendation because of the reduced
 resource constraints, less components and easier management.</p>
