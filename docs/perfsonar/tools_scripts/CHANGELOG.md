@@ -1,6 +1,16 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+## [Unreleased] - 2026-12-12 (lsregistration multi-nic: IPv6 host_name)
+
+- perfSONAR-update-lsregistration.sh 1.2.1: `multi-nic` writes a NIC's public
+  IPv6 address as a `host_name` of its `<host>`, next to the IPv4 address and
+  DNS name. Before, IPv6 was only listed in the `<service>` blocks, so the
+  Lookup Service host record (`host-name`) had IPv4 only and pwa-next showed
+  dual-stack testpoints as IPv4-only (found on argus-l2/argus-t2 at NET2).
+  Private IPv6 addresses (ULA, link-local, loopback) are left out of the host
+  and its services unless `--allow-internal 1`.
+
 ## [Unreleased] - 2026-11-29 (multi-NIC: config generation keeps private NICs)
 
 - perfSONAR-pbr-nm.sh 1.2.1: `--generate-config-auto` skipped a private NIC
