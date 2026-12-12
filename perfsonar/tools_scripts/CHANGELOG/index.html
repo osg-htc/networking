@@ -74,7 +74,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#unreleased-2026-11-29-multi-nic-config-generation-keeps-private-nics" class="md-skip">
+        <a href="#unreleased-2026-12-12-lsregistration-multi-nic-ipv6-host_name" class="md-skip">
           Skip to content
         </a>
       
@@ -2356,6 +2356,16 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+<h2 id="unreleased-2026-12-12-lsregistration-multi-nic-ipv6-host_name">[Unreleased] - 2026-12-12 (lsregistration multi-nic: IPv6 host_name)<a class="headerlink" href="#unreleased-2026-12-12-lsregistration-multi-nic-ipv6-host_name" title="Permanent link">&para;</a></h2>
+<ul>
+<li>perfSONAR-update-lsregistration.sh 1.2.1: <code>multi-nic</code> writes a NIC's public
+  IPv6 address as a <code>host_name</code> of its <code>&lt;host&gt;</code>, next to the IPv4 address and
+  DNS name. Before, IPv6 was only listed in the <code>&lt;service&gt;</code> blocks, so the
+  Lookup Service host record (<code>host-name</code>) had IPv4 only and pwa-next showed
+  dual-stack testpoints as IPv4-only (found on argus-l2/argus-t2 at NET2).
+  Private IPv6 addresses (ULA, link-local, loopback) are left out of the host
+  and its services unless <code>--allow-internal 1</code>.</li>
+</ul>
 <h2 id="unreleased-2026-11-29-multi-nic-config-generation-keeps-private-nics">[Unreleased] - 2026-11-29 (multi-NIC: config generation keeps private NICs)<a class="headerlink" href="#unreleased-2026-11-29-multi-nic-config-generation-keeps-private-nics" title="Permanent link">&para;</a></h2>
 <ul>
 <li>perfSONAR-pbr-nm.sh 1.2.1: <code>--generate-config-auto</code> skipped a private NIC

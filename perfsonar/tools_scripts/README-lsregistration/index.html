@@ -2597,8 +2597,10 @@ perfSONAR-update-lsregistration.sh<span class="w"> </span>multi-nic<span class="
 perfSONAR-update-lsregistration.sh<span class="w"> </span>multi-nic<span class="w"> </span>--nic-conf<span class="w"> </span>/path/to/perfSONAR-multi-nic-config.conf
 </code></pre></div>
 <ul>
-<li>One <code>&lt;host&gt;</code> per public NIC, default-route NIC first: <code>host_name</code> = IPv4 address and DNS name, its own
-  <code>&lt;interface&gt;</code>, and the existing <code>&lt;service&gt;</code> blocks with explicit addresses (name, IPv4, IPv6).</li>
+<li>One <code>&lt;host&gt;</code> per public NIC, default-route NIC first: <code>host_name</code> = IPv4 address, IPv6 address (when the NIC has a
+  public one; v1.2.1+) and DNS name, its own <code>&lt;interface&gt;</code>, and the existing <code>&lt;service&gt;</code> blocks with explicit addresses
+  (name, IPv4, IPv6). Without the IPv6 <code>host_name</code> the Lookup Service host record lists IPv4 only, and pwa-next shows
+  the host as IPv4-only.</li>
 <li>Private addresses are skipped unless <code>--allow-internal 1</code>. Each public NIC needs a reverse-DNS name that resolves
   back to its IPv4 address.</li>
 <li>Everything outside the <code>&lt;host&gt;</code> blocks (site, location, administrator, <code>ls_instance</code>) is kept. Running it again
