@@ -21,6 +21,8 @@
   - A multi-queue NIC is shown as `mq(fq)` or `mq(fq_codel)`, and `mq` with
     only `fq` children counts as paced. `fq_codel` no longer counts as `fq`.
     For a bond or VLAN, pacing is checked on the NICs below it.
+  - On a host that uses bbr without `fq`, the audit says "BBR paces itself; fq
+    recommended" instead of "needs packet pacing".
 - fasterdata-tuning.sh 1.3.11: **changed behaviour**: `rmem_max`, `wmem_max`
   and the maxima of `tcp_rmem`/`tcp_wmem` above the recommendation are no
   longer mismatches (shown as `>= rec`), and `--mode apply` keeps them. The new

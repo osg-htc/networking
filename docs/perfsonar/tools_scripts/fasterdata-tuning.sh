@@ -3391,6 +3391,8 @@ print_summary() {
     
     if [[ $has_pacing -eq 1 ]]; then
       echo "- Packet pacing: ENABLED (qdisc=$pacing_type)"
+    elif [[ "$(get_tcp_cc_current)" == "bbr" ]]; then
+      echo "- Packet pacing: BBR flows only (BBR paces itself; fq recommended: --apply-packet-pacing with --mode apply)"
     else
       echo "- Packet pacing: not applied (use --apply-packet-pacing with --mode apply to enable)"
       echo "  Optional: --use-tbf-cap (prefer fq; tbf only when policy requires a cap)"
@@ -3622,7 +3624,12 @@ main() {
         [[ "$PACING_CHECKED" == *" $pacing_dev "* ]] && continue
         PACING_CHECKED+="$pacing_dev "
         if ! iface_packet_pacing_audit "$pacing_dev" "$PACKET_PACING_RATE"; then
-          IF_ISSUES+=("$pacing_dev: needs packet pacing (DTN target with non-fq qdisc)")
+          if [[ "$(get_tcp_cc_current)" == "bbr" ]]; then
+            # Without fq, TCP paces BBR flows with its own timers
+            IF_ISSUES+=("$pacing_dev: BBR paces itself; fq recommended")
+          else
+            IF_ISSUES+=("$pacing_dev: needs packet pacing (DTN target with non-fq qdisc)")
+          fi
         fi
       done
     else

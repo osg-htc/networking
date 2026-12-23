@@ -122,7 +122,7 @@ Notes
 - SMT: The script detects SMT status and suggests commands to toggle runtime SMT; persistence requires GRUB edits (kernel cmdline). It does not toggle SMT by default.
 - Apply mode writes to `/etc/sysctl.d/90-fasterdata.conf` and creates `/etc/systemd/system/ethtool-persist.service` when necessary.
 - BBR: if `tcp_bbr` is only available as an unloaded module, apply mode loads it and writes `/etc/modules-load.d/bbr.conf`.
-- Bonds and VLANs: the audit checks packet pacing on the physical NICs below them. A multi-queue NIC is shown as `mq(fq)` when all its queues use `fq`, which counts as paced.
+- Bonds and VLANs: the audit checks packet pacing on the physical NICs below them. A multi-queue NIC is shown as `mq(fq)` when all its queues use `fq`, which counts as paced. `fq_codel` does not pace packets. BBR flows are still paced without `fq`, because TCP does it itself; the audit then only recommends `fq`.
 - **Packet Pacing (DTN only):** For Data Transfer Node targets, the script can apply token bucket filter (tbf) qdisc to pace outgoing traffic. This is recommended when a DTN node handles multiple simultaneous transfers where the effective transfer rate is limited by the minimum of: source read rate, network bandwidth, and destination write rate. See the `--apply-packet-pacing` and `--packet-pacing-rate` flags below. For detailed information on why packet pacing is important and how it works, see the separate [Packet Pacing guide](../packet-pacing.md).
 
 Optional apply flags (use with `--mode apply`):
