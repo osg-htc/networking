@@ -1,6 +1,18 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+## [Unreleased] - 2026-12-23 (fasterdata-tuning: apply one group of settings)
+
+- fasterdata-tuning.sh 1.3.15: new option `--group` for `--mode apply` changes
+  only the named groups: `buffers`, `queues`, `nic`, `pacing`, `cc`, `host` and
+  `boot`. Everything else keeps its value, also in `90-fasterdata.conf` and
+  `ethtool-persist.service`. Without `--group`, apply does the same as before.
+- fasterdata-tuning.sh 1.3.15: `--apply-tcp-cc` is now also written to
+  `90-fasterdata.conf`. Before, the file always said `bbr`, so the choice was
+  lost at the next boot.
+- fasterdata-tuning.sh 1.3.15: `--dry-run` lists each sysctl and interface
+  setting that apply would change.
+
 ## [Unreleased] - 2026-12-23 (fasterdata-tuning: ring buffer audit and --apply-rings)
 
 - fasterdata-tuning.sh 1.3.14: the audit reports ring buffers below the NIC's

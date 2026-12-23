@@ -127,6 +127,7 @@ Notes
 
 Optional apply flags (use with `--mode apply`):
 
+- `--group GROUP[,GROUP]`: Apply only the named groups of settings. See [Apply one group at a time](#apply-one-group-at-a-time).
 - `--apply-rings`: Raise the RX and TX ring buffers to the NIC's maximum, now and at boot (through `ethtool-persist.service`). Without it, the audit reports small rings but apply does not change them. Resizing rings can briefly drop the link on some NICs, so use it in a maintenance window. Give the option on every later apply run too: each run rewrites the boot service.
 - `--lower-buffers`: Also lower `rmem_max`, `wmem_max` and the maxima of `tcp_rmem`/`tcp_wmem` when they are above the recommendation. By default larger values are kept, and the audit shows them as `>= rec`. Use it when switching a host from a larger profile to a smaller one (for example `measurement` to `dtn`). With `--mode audit`, larger values are counted as mismatches.
 - `--apply-packet-pacing`: Enable packet pacing for DTN interfaces. By default, uses `fq` (Linux TCP pacing) — preferred.
@@ -148,6 +149,36 @@ sudo /usr/local/bin/fasterdata-tuning.sh --mode apply --apply-iommu --dry-run
 # Apply with custom IOMMU args
 sudo /usr/local/bin/fasterdata-tuning.sh --mode apply --apply-iommu --iommu-args "intel_iommu=on iommu=pt" --yes
 ```
+
+## Apply one group at a time
+
+By default, `--mode apply` changes everything it recommends. To find out which change helps or hurts, use `--group` to apply only part of it:
+
+| Group | What it changes |
+| --- | --- |
+| `buffers` | `rmem_max`, `wmem_max`, `rmem_default`, `wmem_default`, `tcp_rmem`, `tcp_wmem` |
+| `queues` | `netdev_max_backlog`, `txqueuelen` |
+| `nic` | Offloads; ring buffers with `--apply-rings`; MTU with `--apply-jumbo` |
+| `pacing` | `default_qdisc` and the qdisc of each interface: `fq`, or `tbf` with `--apply-packet-pacing --use-tbf-cap` |
+| `cc` | Congestion control (BBR, or the one given with `--apply-tcp-cc`), MTU probing, window scaling, timestamps, SACK |
+| `host` | `tuned` profile and CPU governor |
+| `boot` | Only what `--apply-iommu` and `--apply-smt` ask for |
+
+```bash
+S=/usr/local/bin/fasterdata-tuning.sh
+sudo $S --save-state --label baseline
+sudo $S --mode apply --target dtn --group buffers --dry-run   # list the changes
+sudo $S --mode apply --target dtn --group buffers
+# ... measure ...
+sudo $S --restore-state baseline --yes
+sudo $S --mode apply --target dtn --group queues
+```
+
+- Groups add up: without a restore in between, settings from an earlier group stay in place.
+- An option for a group that is not selected is an error, for example `--group buffers --apply-rings`.
+- To compare BBR with CUBIC, run `--group cc --apply-tcp-cc bbr` and then `--group cc --apply-tcp-cc cubic`. Only new connections use the new setting. Keep the same qdisc for both.
+- The `host` group can also change TCP buffers, because the `network-throughput` profile of `tuned` sets `tcp_rmem` and `tcp_wmem`.
+- With `fq` or `fq_codel`, the kernel does not use `txqueuelen`, so in the `queues` group only `netdev_max_backlog` has an effect there.
 
 ## State Management: Save & Restore Configurations {#state-management-save--restore-configurations}
 

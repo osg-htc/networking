@@ -20,7 +20,7 @@ for your site — they are not interchangeable:
 |------|---------|---------|---------------|
 | **perfSONAR-orchestrator.sh** | v1.4.0 | Container testpoint orchestrator | [Container deployment](#container-based-deployment-orchestrator) |
 | **perfSONAR-toolkit-install.sh** | v1.2.2 | RPM toolkit guided installer | [RPM toolkit deployment](#rpm-toolkit-installer) |
-| **fasterdata-tuning.sh** | v1.3.14 | Host & NIC tuning (ESnet Fasterdata) | [Fasterdata Tuning Guide](fasterdata-tuning.md) |
+| **fasterdata-tuning.sh** | v1.3.15 | Host & NIC tuning (ESnet Fasterdata) | [Fasterdata Tuning Guide](fasterdata-tuning.md) |
 | **perfSONAR-pbr-nm.sh** | — | Multi-NIC policy-based routing | [Multiple NIC Guidance](../multiple-nic-guidance.md) |
 | **perfSONAR-update-lsregistration.sh** | v1.2.0 | LS registration management | [LS Registration Tools](README-lsregistration.md) |
 | **perfSONAR-auto-enroll-psconfig.sh** | — | Automatic pSConfig enrollment (container + RPM) | [Installation Guides](../../personas/quick-deploy/landing.md) |
