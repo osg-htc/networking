@@ -1,6 +1,18 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+## [Unreleased] - 2026-12-23 (fasterdata-tuning: restore SMT and ring buffers)
+
+- fasterdata-tuning.sh 1.3.13: `--restore-state` restores the runtime SMT state
+  and the ring buffer sizes. The guide already said so, but they were only
+  saved. Ring sizes are set only where they differ.
+- fasterdata-tuning.sh 1.3.13: `--save-state` records the current ring sizes.
+  Before, it always saved 0, so state files from earlier versions leave the
+  rings as they are.
+- fasterdata-tuning.sh 1.3.13: on hosts with CPU frequency scaling,
+  `--restore-state` stopped after the first CPU's governor and never restored
+  the tuned profile.
+
 ## [Unreleased] - 2026-12-23 (fasterdata-tuning: restore, offline and JSON fixes)
 
 - fasterdata-tuning.sh 1.3.12: `--restore-state` puts back the saved qdisc.

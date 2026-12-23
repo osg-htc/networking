@@ -15,6 +15,7 @@ All notable changes to this repository will be documented in this file.
 
 - **`fasterdata-tuning.sh` v1.3.11**: Audit output on bonded and Ubuntu hosts (IPv6 detection, link state, driver lines, install hints, SMT advice, `mq` qdiscs). Details in `docs/perfsonar/tools_scripts/CHANGELOG.md`.
 - **`fasterdata-tuning.sh` v1.3.12**: `--restore-state` restores the saved qdisc instead of `pfifo_fast`; the audit no longer stops silently without `dnf` data; `--json` lists each of several `--ifaces`; `--dry-run` leaves the tuned profile alone.
+- **`fasterdata-tuning.sh` v1.3.13**: `--restore-state` also restores SMT and ring buffer sizes, and no longer stops after the first CPU governor.
 
 ## [1.5.5] - 2026-02-26
 
