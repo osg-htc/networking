@@ -18,6 +18,7 @@ All notable changes to this repository will be documented in this file.
 - **`fasterdata-tuning.sh` v1.3.13**: `--restore-state` also restores SMT and ring buffer sizes, and no longer stops after the first CPU governor.
 - **`fasterdata-tuning.sh` v1.3.14**: The audit reports ring buffers below the NIC's maximum; the new `--apply-rings` option raises them.
 - **`fasterdata-tuning.sh` v1.3.15**: New option `--group` applies only the named groups of settings, so that each can be tested on its own. `--apply-tcp-cc` is now also saved for the next boot.
+- **`fasterdata-tuning.sh` v1.3.16**: Fix the `tbf` rate cap, which was 8 times too high and so had no effect. Check any explicit rate before upgrading: it caps the whole interface.
 
 ## [1.5.5] - 2026-02-26
 
