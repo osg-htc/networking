@@ -1,6 +1,19 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+## [Unreleased] - 2026-12-23 (fasterdata-tuning: restore, offline and JSON fixes)
+
+- fasterdata-tuning.sh 1.3.12: `--restore-state` puts back the saved qdisc.
+  Before, it misread the saved value and set every NIC to `pfifo_fast`. State
+  files from earlier versions restore correctly too. A qdisc the script cannot
+  rebuild is removed, so the kernel default returns, with a warning.
+- fasterdata-tuning.sh 1.3.12: the script no longer stops without a message
+  when `dnf` lists no kernels (no network and no cached metadata).
+- fasterdata-tuning.sh 1.3.12: `--json` with several `--ifaces` lists each
+  interface; before, they were merged into one entry.
+- fasterdata-tuning.sh 1.3.12: `--mode apply --dry-run` no longer changes the
+  tuned profile.
+
 ## [Unreleased] - 2026-12-23 (fasterdata-tuning: bonded and Ubuntu hosts)
 
 - fasterdata-tuning.sh 1.3.11: audit fixes found on NET2's bonded dCache pools
