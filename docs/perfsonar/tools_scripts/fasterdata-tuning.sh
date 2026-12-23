@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fasterdata-tuning.sh
 # --------------------
-# Version: 1.3.13
+# Version: 1.3.14
 # Author: Shawn McKee, University of Michigan
 # Acknowledgements: Supported by IRIS-HEP and OSG-LHC
 #
@@ -36,6 +36,8 @@
 #                tuned profile alone.
 # NEW in v1.3.13: --restore-state also restores SMT and ring buffer sizes, and no longer stops at the first CPU
 #                governor. --save-state records the current ring sizes (before, always 0).
+# NEW in v1.3.14: The audit reports ring buffers below the NIC's maximum (before, never). New option --apply-rings
+#                raises them in apply mode; without it, apply leaves them alone.
 #
 # Sources: https://fasterdata.es.net/host-tuning/ , /network-tuning/ , /DTN/
 #
@@ -64,6 +66,7 @@
 #   - Optional: --apply-iommu              -> adds iommu=pt to GRUB config
 #   - Optional: --apply-smt on|off         -> enables/disables SMT
 #   - Optional: --persist-smt              -> makes SMT setting persistent in GRUB
+#   - Optional: --apply-rings               -> raise ring buffers to the NIC's maximum
 #   - Optional: --lower-buffers             -> lower buffer maxima that exceed the recommendation
 #   - Optional: --apply-packet-pacing       -> enables packet pacing (DTN targets only)
 #   - Optional: --use-tbf-cap               -> use tbf to cap interface rate (default cap ≈ 90% link speed)
@@ -98,6 +101,7 @@ USE_COLOR=1
 APPLY_TCP_CC=""
 APPLY_JUMBO=0
 LOWER_BUFFERS=0
+APPLY_RINGS=0
 PACING_CHECKED=" "
 OUTPUT_JSON=0
 
@@ -116,6 +120,7 @@ Options:
   --target measurement|dtn  Target type for tuning (default: measurement)
   --apply-jumbo           Apply jumbo MTU when --mode apply
   --apply-tcp-cc ALGO     Apply TCP congestion control ALGO in --mode apply
+  --apply-rings           Raise NIC ring buffers to their maximum in --mode apply (can briefly drop the link)
   --lower-buffers         Treat socket/TCP buffer maxima above the recommendation as mismatches,
                           and lower them in --mode apply (default: keep larger values)
   --apply-iommu           Apply IOMMU kernel cmdline options (requires --mode apply; vendor auto-detected)
@@ -556,7 +561,7 @@ print_json() {
   local first_if=1
   for iface in "${ifs[@]}"; do
     # Gather data similar to iface_audit
-    local state txqlen if_speed desired_txqlen qdisc driver offload_issue current_mtu max_mtu rings_cur rings_max
+    local state txqlen if_speed desired_txqlen qdisc driver offload_issue current_mtu max_mtu rings_note
     state=$(get_iface_state "$iface")
     txqlen=$(cat "/sys/class/net/$iface/tx_queue_len" 2>/dev/null || echo "?" )
     if_speed=$(get_iface_speed "$iface")
@@ -573,8 +578,7 @@ print_json() {
     else
       offload_issue="missing ethtool"
     fi
-    rings_cur=$(ethtool -g "$iface" 2>/dev/null | awk '/RX:/ {rx=$2} /TX:/ {tx=$2} END {print rx"/"tx}' || true)
-    rings_max=$(ethtool -g "$iface" 2>/dev/null | awk '/RX max:/ {rx=$3} /TX max:/ {tx=$3} END {print rx"/"tx}' || true)
+    rings_note=$(ring_note "$iface")
     current_mtu=$(get_nic_mtu "$iface")
     max_mtu=$(get_nic_max_mtu "$iface")
     # compute issues array
@@ -582,7 +586,7 @@ print_json() {
     if [[ "$txqlen" != "?" && "$txqlen" -lt "$desired_txqlen" ]]; then issues_arr+=("txqlen $txqlen<${desired_txqlen}"); fi
     if ! is_stacked_iface "$iface" && ! qdisc_is_paced "$qdisc"; then issues_arr+=("qdisc=${qdisc:-unknown}"); fi
     if [[ "$offload_issue" != "ok" ]]; then issues_arr+=("$offload_issue"); fi
-    if [[ -n "$rings_cur" && -n "$rings_max" && "$rings_cur" != "$rings_max" ]]; then issues_arr+=("rings $rings_cur (max $rings_max)"); fi
+    if [[ -n "$rings_note" ]]; then issues_arr+=("$rings_note"); fi
     # JSON entry for this iface
     if (( first_if )); then first_if=0; else if_entries+=","; fi
     if_entries+="{\"iface\":$(json_quote "$iface"),\"state\":$(json_quote "$state"),\"speed_mbps\":$(json_quote "$if_speed"),\"txqlen\":$(json_quote "$txqlen"),\"desired_txqlen\":$(json_quote "$desired_txqlen"),\"qdisc\":$(json_quote "$qdisc"),\"driver\":$(json_quote "$driver"),\"current_mtu\":$(json_quote "$current_mtu"),\"max_mtu\":$(json_quote "$max_mtu"),\"offload_issue\":$(json_quote "$offload_issue"),\"issues\":["
@@ -862,6 +866,51 @@ ethtool_info_field() {
 
 get_iface_driver() {
   ethtool_info_field "$(ethtool -i "$1" 2>/dev/null || true)" driver
+}
+
+# One ring size from 'ethtool -g' output: $2 = current|max, $3 = RX|TX. Prints 0 if unknown.
+ring_size() {
+  awk -v want="$2" -v name="$3:" '
+    /^Pre-set maximums/ {section = "max"}
+    /^Current hardware settings/ {section = "current"}
+    section == want && $1 == name && $2 ~ /^[0-9]+$/ {size = $2; exit}
+    END {print size + 0}' <<<"$1"
+}
+
+# 'ethtool -G' arguments that raise an interface's rings to the maximum (empty if nothing to raise)
+ring_raise_args() {
+  local info name cur max
+  local -a args=()
+  info=$(ethtool -g "$1" 2>/dev/null || true)
+  for name in RX TX; do
+    cur=$(ring_size "$info" current "$name")
+    max=$(ring_size "$info" max "$name")
+    if (( cur > 0 && cur < max )); then args+=("${name,,}" "$max"); fi
+  done
+  echo "${args[*]}"
+}
+
+# Audit note for rings below the maximum, e.g. "rings 511/511 (max 2047/2047)" (empty if fine or unknown)
+ring_note() {
+  local info
+  [[ -n "$(ring_raise_args "$1")" ]] || return 0
+  info=$(ethtool -g "$1" 2>/dev/null || true)
+  echo "rings $(ring_size "$info" current RX)/$(ring_size "$info" current TX) (max $(ring_size "$info" max RX)/$(ring_size "$info" max TX))"
+}
+
+# --apply-rings: raise the rings of one interface to the maximum
+apply_iface_rings() {
+  local iface="$1"
+  local -a args=()
+  read -r -a args <<<"$(ring_raise_args "$iface")" || true
+  (( ${#args[@]} > 0 )) || return 0
+  if [[ $DRY_RUN -eq 1 ]]; then
+    log_info "Dry-run: would run ethtool -G $iface ${args[*]} (skipped)"
+  elif ethtool -G "$iface" "${args[@]}" >/dev/null 2>&1; then
+    log_info "Raised ring buffers on $iface: ${args[*]}"
+  else
+    log_warn "Failed to raise ring buffers on $iface: ${args[*]}"
+  fi
 }
 
 # Bonds and VLANs pass packets to the NICs below them, which do the queueing
@@ -1324,13 +1373,9 @@ iface_audit() {
     MISSING_TOOLS+=("ethtool ($(pkg_install_hint ethtool))")
   fi
 
-  local rings_cur rings_max rings_note=""
+  local rings_note=""
   if command -v ethtool >/dev/null 2>&1; then
-    rings_cur=$(ethtool -g "$iface" 2>/dev/null | awk '/RX:/ {rx=$2} /TX:/ {tx=$2} END {print rx"/"tx}') || true
-    rings_max=$(ethtool -g "$iface" 2>/dev/null | awk '/RX max:/ {rx=$3} /TX max:/ {tx=$3} END {print rx"/"tx}') || true
-    if [[ -n "$rings_cur" && -n "$rings_max" && "$rings_max" =~ ^[0-9]+/[0-9]+$ && "$rings_cur" != "$rings_max" ]]; then
-      rings_note="rings $rings_cur (max $rings_max)"
-    fi
+    rings_note=$(ring_note "$iface")
   fi
 
   local short_line
@@ -1433,6 +1478,7 @@ iface_apply() {
   
   # Skip if dry-run
   if [[ $DRY_RUN -eq 1 ]]; then
+    if [[ $APPLY_RINGS -eq 1 ]]; then apply_iface_rings "$iface"; fi
     return
   fi
   
@@ -1453,15 +1499,9 @@ iface_apply() {
   fi
 
   if command -v ethtool >/dev/null 2>&1; then
-    # Rings: set to max where available
-    local max_rx max_tx
-    max_rx=$(ethtool -g "$iface" 2>/dev/null | awk '/RX:/ {rx=$2} /RX max:/ {rxmax=$3} END {if(rxmax>0) print rxmax}' || true)
-    max_tx=$(ethtool -g "$iface" 2>/dev/null | awk '/TX:/ {tx=$2} /TX max:/ {txmax=$3} END {if(txmax>0) print txmax}' || true)
-    if [[ -n "$max_rx" ]]; then
-      ethtool -G "$iface" rx "$max_rx" >/dev/null 2>&1 || true
-    fi
-    if [[ -n "$max_tx" ]]; then
-      ethtool -G "$iface" tx "$max_tx" >/dev/null 2>&1 || true
+    # Rings: only on request, because some NICs reset the link on a change
+    if [[ $APPLY_RINGS -eq 1 ]]; then
+      apply_iface_rings "$iface"
     fi
 
     # Offloads: enable GRO/GSO/TSO, checksums; disable LRO
@@ -1573,12 +1613,18 @@ create_ethtool_persist_service() {
       continue
     fi
     
-    # Capture desired ring settings
-    local max_rx max_tx
-    max_rx=$(ethtool -g "$iface" 2>/dev/null | awk '/RX max:/ {print $3}' || true)
-    max_tx=$(ethtool -g "$iface" 2>/dev/null | awk '/TX max:/ {print $3}' || true)
-    if [[ -n "$max_rx" && -n "$max_tx" ]]; then
-      exec_cmds+=("ExecStart=/sbin/ethtool -G $iface rx $max_rx tx $max_tx")
+    # Persist ring sizes only with --apply-rings. "-" ignores a failure: ethtool can report an
+    # error when nothing changes, and that must not stop the commands after it.
+    if [[ $APPLY_RINGS -eq 1 ]]; then
+      local ring_info max_rx max_tx ring_args=""
+      ring_info=$(ethtool -g "$iface" 2>/dev/null || true)
+      max_rx=$(ring_size "$ring_info" max RX)
+      max_tx=$(ring_size "$ring_info" max TX)
+      if (( max_rx > 0 )); then ring_args+=" rx $max_rx"; fi
+      if (( max_tx > 0 )); then ring_args+=" tx $max_tx"; fi
+      if [[ -n "$ring_args" ]]; then
+        exec_cmds+=("ExecStart=-/sbin/ethtool -G $iface$ring_args")
+      fi
     fi
     
     # Capture offload settings (all on except LRO off)
@@ -2331,15 +2377,6 @@ if m: print(m["loaded"], m["exists"], m["content_base64"])' 2>/dev/null || true)
     fi
   fi
   return 0
-}
-
-# One ring size from 'ethtool -g' output: $2 = current|max, $3 = RX|TX. Prints 0 if unknown.
-ring_size() {
-  awk -v want="$2" -v name="$3:" '
-    /^Pre-set maximums/ {section = "max"}
-    /^Current hardware settings/ {section = "current"}
-    section == want && $1 == name && $2 ~ /^[0-9]+$/ {size = $2; exit}
-    END {print size + 0}' <<<"$1"
 }
 
 # Restore ring sizes. Only sizes that differ are set, because some NICs reset the link on a change.
@@ -3553,6 +3590,7 @@ main() {
       --apply-tcp-cc) require_arg "$1" "${2-}"; APPLY_TCP_CC="$2"; shift 2;;
       --apply-jumbo) APPLY_JUMBO=1; shift;;
       --lower-buffers) LOWER_BUFFERS=1; shift;;
+      --apply-rings) APPLY_RINGS=1; shift;;
       --yes) AUTO_YES=1; shift;;
       --dry-run) DRY_RUN=1; shift;;
           --json) OUTPUT_JSON=1; shift;;
@@ -3639,6 +3677,12 @@ main() {
   # Validate jumbo flag
   if [[ $APPLY_JUMBO -eq 1 && "$MODE" != "apply" ]]; then
     echo "ERROR: --apply-jumbo requires --mode apply" >&2
+    exit 1
+  fi
+
+  # Validate rings flag
+  if [[ $APPLY_RINGS -eq 1 && "$MODE" != "apply" ]]; then
+    echo "ERROR: --apply-rings requires --mode apply" >&2
     exit 1
   fi
 

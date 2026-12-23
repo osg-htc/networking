@@ -1,6 +1,17 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+## [Unreleased] - 2026-12-23 (fasterdata-tuning: ring buffer audit and --apply-rings)
+
+- fasterdata-tuning.sh 1.3.14: the audit reports ring buffers below the NIC's
+  maximum, for example `rings 511/511 (max 2047/2047)`. Before, it looked for
+  text that `ethtool -g` does not print, so small rings were never reported
+  (and `--json` always listed them, with an empty maximum: `max /`). Expect
+  more hosts to show interfaces needing attention.
+- fasterdata-tuning.sh 1.3.14: new option `--apply-rings` raises the rings to
+  the maximum in apply mode and at boot (`ethtool-persist.service`). Without
+  it, apply leaves the rings alone, as it did in practice before.
+
 ## [Unreleased] - 2026-12-23 (fasterdata-tuning: restore SMT and ring buffers)
 
 - fasterdata-tuning.sh 1.3.13: `--restore-state` restores the runtime SMT state

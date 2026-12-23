@@ -127,6 +127,7 @@ Notes
 
 Optional apply flags (use with `--mode apply`):
 
+- `--apply-rings`: Raise the RX and TX ring buffers to the NIC's maximum, now and at boot (through `ethtool-persist.service`). Without it, the audit reports small rings but apply does not change them. Resizing rings can briefly drop the link on some NICs, so use it in a maintenance window. Give the option on every later apply run too: each run rewrites the boot service.
 - `--lower-buffers`: Also lower `rmem_max`, `wmem_max` and the maxima of `tcp_rmem`/`tcp_wmem` when they are above the recommendation. By default larger values are kept, and the audit shows them as `>= rec`. Use it when switching a host from a larger profile to a smaller one (for example `measurement` to `dtn`). With `--mode audit`, larger values are counted as mismatches.
 - `--apply-packet-pacing`: Enable packet pacing for DTN interfaces. By default, uses `fq` (Linux TCP pacing) — preferred.
 - `--use-tbf-cap`: Use `tbf` to apply an interface rate cap instead of `fq`. If no `--tbf-cap-rate` is provided, a default of ~90% of link speed is used.
