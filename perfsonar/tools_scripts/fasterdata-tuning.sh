@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fasterdata-tuning.sh
 # --------------------
-# Version: 1.3.10
+# Version: 1.3.11
 # Author: Shawn McKee, University of Michigan
 # Acknowledgements: Supported by IRIS-HEP and OSG-LHC
 #
@@ -27,6 +27,10 @@
 # NEW in v1.3.8: Validate required option arguments up front to avoid unbound-variable errors and provide clearer CLI feedback.
 # NEW in v1.3.9: Fix qdisc state restoration: properly reset interface qdisc to pfifo_fast when saved state lacks qdisc or has unknown qdisc (fixes packet pacing not being disabled after restore).
 # NEW in v1.3.10: Ensure all state management functions return 0 on successful completion so --restore-state/--diff-state/--list-states exit cleanly with code 0.
+# NEW in v1.3.11: Audit fixes for bonded and Ubuntu hosts (IPv6 on bonds/VLANs, link state of bond members,
+#                one-line driver info, apt hints, SMT disabled in firmware, mq with fq children counts as paced).
+#                Load tcp_bbr when it is only a module. Buffer maxima above the recommendation are kept
+#                unless --lower-buffers is given.
 #
 # Sources: https://fasterdata.es.net/host-tuning/ , /network-tuning/ , /DTN/
 #
@@ -55,6 +59,7 @@
 #   - Optional: --apply-iommu              -> adds iommu=pt to GRUB config
 #   - Optional: --apply-smt on|off         -> enables/disables SMT
 #   - Optional: --persist-smt              -> makes SMT setting persistent in GRUB
+#   - Optional: --lower-buffers             -> lower buffer maxima that exceed the recommendation
 #   - Optional: --apply-packet-pacing       -> enables packet pacing (DTN targets only)
 #   - Optional: --use-tbf-cap               -> use tbf to cap interface rate (default cap ≈ 90% link speed)
 #   - Optional: --tbf-cap-rate RATE         -> explicit tbf cap (e.g., 2000mbps); implies --use-tbf-cap
@@ -87,6 +92,8 @@ LATEST_KERNEL=""
 USE_COLOR=1
 APPLY_TCP_CC=""
 APPLY_JUMBO=0
+LOWER_BUFFERS=0
+PACING_CHECKED=" "
 OUTPUT_JSON=0
 
 get_script_version() {
@@ -104,6 +111,8 @@ Options:
   --target measurement|dtn  Target type for tuning (default: measurement)
   --apply-jumbo           Apply jumbo MTU when --mode apply
   --apply-tcp-cc ALGO     Apply TCP congestion control ALGO in --mode apply
+  --lower-buffers         Treat socket/TCP buffer maxima above the recommendation as mismatches,
+                          and lower them in --mode apply (default: keep larger values)
   --apply-iommu           Apply IOMMU kernel cmdline options (requires --mode apply; vendor auto-detected)
   --apply-smt on|off      Enable or disable SMT (requires root)
   --persist-smt           Make SMT configuration persistent in GRUB (requires --apply-smt)
@@ -526,7 +535,7 @@ print_json() {
     # normalize whitespace
     local current_normalized wanted_normalized
     current_normalized=$(echo "$current" | awk '{$1=$1; print}')
-    wanted_normalized=$(echo "$wanted" | awk '{$1=$1; print}')
+    wanted_normalized=$(sysctl_target "$key" "$current" "$wanted")
     local match=false
     if [[ "$current_normalized" == "$wanted_normalized" ]]; then match=true; fi
     if (( first_entry )); then first_entry=0; else sysctl_entries+=","; fi
@@ -543,12 +552,12 @@ print_json() {
   for iface in "${ifs[@]}"; do
     # Gather data similar to iface_audit
     local state txqlen if_speed desired_txqlen qdisc driver offload_issue current_mtu max_mtu rings_cur rings_max
-    state=$(ip -o link show "$iface" 2>/dev/null | awk '{print $9}' || echo "unknown")
+    state=$(get_iface_state "$iface")
     txqlen=$(cat "/sys/class/net/$iface/tx_queue_len" 2>/dev/null || echo "?" )
     if_speed=$(get_iface_speed "$iface")
     desired_txqlen=$(desired_txqlen_for_speed "$if_speed")
-    qdisc=$(tc qdisc show dev "$iface" 2>/dev/null | head -n1 | awk '{print $2,$3,$4}' || echo "unknown")
-    driver=$(ethtool -i "$iface" 2>/dev/null | awk -F': ' '/driver/ {print $2}' || echo "unknown")
+    qdisc=$(get_iface_qdisc "$iface")
+    driver=$(get_iface_driver "$iface")
     offload_issue="ok"
     if command -v ethtool >/dev/null 2>&1; then
       local offload_devs
@@ -566,8 +575,7 @@ print_json() {
     # compute issues array
     local issues_arr=()
     if [[ "$txqlen" != "?" && "$txqlen" -lt "$desired_txqlen" ]]; then issues_arr+=("txqlen $txqlen<${desired_txqlen}"); fi
-    local qdisc_type="${qdisc%% *}"
-    if [[ "$qdisc_type" != "fq" && "$qdisc_type" != "tbf" ]]; then issues_arr+=("qdisc=${qdisc:-unknown}"); fi
+    if ! is_stacked_iface "$iface" && ! qdisc_is_paced "$qdisc"; then issues_arr+=("qdisc=${qdisc:-unknown}"); fi
     if [[ "$offload_issue" != "ok" ]]; then issues_arr+=("$offload_issue"); fi
     if [[ -n "$rings_cur" && -n "$rings_max" && "$rings_cur" != "$rings_max" ]]; then issues_arr+=("rings $rings_cur (max $rings_max)"); fi
     # JSON entry for this iface
@@ -755,6 +763,167 @@ has_bbr() {
   sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw bbr
 }
 
+# True when bbr is not loaded but the kernel ships it as a module
+bbr_module_available() {
+  ! has_bbr && modinfo tcp_bbr >/dev/null 2>&1
+}
+
+BBR_MODULES_CONF="/etc/modules-load.d/bbr.conf"
+
+# Load tcp_bbr (and persist it) if it is only available as a module
+ensure_bbr() {
+  has_bbr && return 0
+  if ! bbr_module_available; then
+    log_warn "bbr not available; will set cubic live but leave bbr in config"
+    return 0
+  fi
+  if [[ $DRY_RUN -eq 1 ]]; then
+    log_info "Dry-run: would run modprobe tcp_bbr and write $BBR_MODULES_CONF (skipped)"
+    return 0
+  fi
+  if ! modprobe tcp_bbr >/dev/null 2>&1 || ! has_bbr; then
+    log_warn "Could not load tcp_bbr; will set cubic live but leave bbr in config"
+    return 0
+  fi
+  log_info "Loaded kernel module tcp_bbr"
+  if ! grep -qx 'tcp_bbr' "$BBR_MODULES_CONF" 2>/dev/null; then
+    if mkdir -p "${BBR_MODULES_CONF%/*}" && echo tcp_bbr >>"$BBR_MODULES_CONF"; then
+      log_info "Wrote $BBR_MODULES_CONF to load tcp_bbr at boot"
+    else
+      log_warn "Could not write $BBR_MODULES_CONF; tcp_bbr may not be loaded at boot"
+    fi
+  fi
+}
+
+# Print how to install a tool on this distribution
+pkg_install_hint() {
+  local tool="$1" ids
+  ids=" $(awk -F= '/^(ID|ID_LIKE)=/ {gsub(/"/, "", $2); printf "%s ", $2}' /etc/os-release 2>/dev/null || true)"
+  case "$ids" in
+    *" rhel "*|*" fedora "*|*" centos "*)
+      case "$tool" in
+        cpupower) echo "dnf install kernel-tools";;
+        *) echo "dnf install $tool";;
+      esac;;
+    *" ubuntu "*|*" debian "*)
+      case "$tool" in
+        cpupower)
+          if [[ "$ids" == *" ubuntu "* ]]; then
+            echo "apt install linux-tools-common linux-tools-$(uname -r)"
+          else
+            echo "apt install linux-cpupower"
+          fi;;
+        *) echo "apt install $tool";;
+      esac;;
+    *) echo "install the package that provides $tool";;
+  esac
+}
+
+# Name of the package that owns a kernel module file (empty if unknown)
+module_package() {
+  local modpath="$1" out path
+  [[ "$modpath" == /* ]] || return 0
+  if command -v rpm >/dev/null 2>&1 && out=$(rpm -q --whatprovides "$modpath" 2>/dev/null); then
+    echo "${out%%$'\n'*}"
+    return 0
+  fi
+  if command -v dpkg >/dev/null 2>&1; then
+    # With a merged /usr, dpkg may know the file under either path
+    for path in "$modpath" "/usr${modpath}" "${modpath#/usr}"; do
+      if out=$(dpkg -S "$path" 2>/dev/null); then
+        echo "${out%%:*}"
+        return 0
+      fi
+    done
+  fi
+}
+
+# Operational state (UP, DOWN, ...). The field position varies: bond members have "master X" first.
+get_iface_state() {
+  local st
+  st=$(ip -o link show "$1" 2>/dev/null | awk '{for (i=1; i<NF; i++) if ($i == "state") {print $(i+1); exit}}' || true)
+  echo "${st:-unknown}"
+}
+
+# Bond/bridge the interface belongs to (empty if none)
+get_iface_master() {
+  ip -o link show "$1" 2>/dev/null | awk '{for (i=1; i<NF; i++) if ($i == "master") {print $(i+1); exit}}' || true
+}
+
+# One field of 'ethtool -i' output (exact name, so "version" does not match "firmware-version")
+ethtool_info_field() {
+  awk -F': ' -v key="$2" '$1 == key {print $2; exit}' <<<"$1"
+}
+
+get_iface_driver() {
+  ethtool_info_field "$(ethtool -i "$1" 2>/dev/null || true)" driver
+}
+
+# Bonds and VLANs pass packets to the NICs below them, which do the queueing
+is_stacked_iface() {
+  [[ -d "/sys/class/net/$1/bonding" ]] || grep -qx 'DEVTYPE=vlan' "/sys/class/net/$1/uevent" 2>/dev/null
+}
+
+# Devices whose qdisc decides pacing for an interface: the NICs under a bond/VLAN, else itself
+pacing_devices() {
+  local lower
+  if is_stacked_iface "$1"; then
+    for lower in "/sys/class/net/$1"/lower_*; do
+      [[ -e "$lower" ]] && pacing_devices "${lower##*/lower_}"
+    done
+    return 0
+  fi
+  echo "$1"
+}
+
+# Root qdisc of an interface. For multi-queue roots, name the per-queue qdiscs: mq(fq)
+get_iface_qdisc() {
+  tc qdisc show dev "$1" 2>/dev/null | awk '
+    / root( |$)/ && !root {root = $2; full = $2 " " $3 " " $4; next}
+    / parent / && $2 != "clsact" && $2 != "ingress" && !seen[$2]++ {kids = kids (kids ? "," : "") $2}
+    END {
+      if (root ~ /^mq/) print root (kids ? "(" kids ")" : "")
+      else if (root) print full
+    }' || true
+}
+
+# True if a get_iface_qdisc value paces traffic: fq (TCP pacing) or tbf (rate cap)
+qdisc_is_paced() {
+  case "${1%% *}" in
+    fq|tbf|"mq(fq)"|"mqprio(fq)") return 0;;
+    *) return 1;;
+  esac
+}
+
+# Value to compare with and to apply for a sysctl: the recommendation, except that a buffer
+# maximum already above it is kept (unless --lower-buffers is given).
+sysctl_target() {
+  local key="$1" current="$2" wanted="$3"
+  local -a cur rec
+  read -r -a cur <<<"$current" || true
+  read -r -a rec <<<"$wanted" || true
+  if [[ $LOWER_BUFFERS -eq 0 ]]; then
+    local last=-1
+    case "$key" in
+      net.core.rmem_max|net.core.wmem_max) last=0;;
+      net.ipv4.tcp_rmem|net.ipv4.tcp_wmem) last=2;;
+    esac
+    if (( last >= 0 )) && [[ "${cur[last]:-}" =~ ^[0-9]+$ ]] && (( cur[last] > rec[last] )); then
+      rec[last]=${cur[last]}
+    fi
+  fi
+  echo "${rec[*]}"
+}
+
+# Why SMT cannot be switched at runtime (empty if it can)
+smt_fixed_reason() {
+  case "$1" in
+    notsupported) echo "SMT is disabled in firmware/BIOS, or the CPU has none";;
+    forceoff) echo "SMT is disabled at boot (kernel option nosmt=force)";;
+    notimplemented) echo "SMT control is not implemented by this kernel";;
+  esac
+}
+
 get_ifaces() {
   if [[ -n "$IFACES" ]]; then
     echo "$IFACES" | tr ',' ' '
@@ -894,17 +1063,18 @@ verify_dns_match() {
 # Get all FQDNs for the host
  
 
-# Check if IPv6 is configured on any non-loopback interface
+# Interfaces with a global IPv6 address, comma-separated. Looks at all interfaces, not only the
+# tuning targets, because the address is often on a bond or VLAN. Container bridges are left out.
+get_ipv6_ifaces() {
+  ip -6 -o addr show scope global 2>/dev/null | awk '
+    {sub(/@.*/, "", $2)}
+    $2 !~ /^(lo$|docker|podman|cni|veth|br-|virbr|vmnet|vnet|ovs-)/ && !seen[$2]++ {out = out (out ? "," : "") $2}
+    END {print out}' || true
+}
+
+# Print 1 if a global IPv6 address is configured, else 0
 check_ipv6_config() {
-  local iface ipv6_found=0
-  for iface in $(get_ifaces); do
-    # Check for global unicast IPv6 addresses (exclude link-local fe80:: and loopback ::1)
-    if ip -6 addr show "$iface" 2>/dev/null | grep -q 'scope global'; then
-      ipv6_found=1
-      break
-    fi
-  done
-  echo "$ipv6_found"
+  if [[ -n "$(get_ipv6_ifaces)" ]]; then echo 1; else echo 0; fi
 }
 
 print_sysctl_diff() {
@@ -922,12 +1092,13 @@ print_sysctl_diff() {
     local current_normalized
     current_normalized=$(echo "$current" | awk '{$1=$1; print}')
     local wanted_normalized
-    wanted_normalized=$(echo "$wanted" | awk '{$1=$1; print}')
+    wanted_normalized=$(sysctl_target "$key" "$current" "$wanted")
     if [[ "$current_normalized" != "$wanted_normalized" ]]; then
       status="*"
       ((SYSCTL_MISMATCHES+=1))
       log_detail "SYSCTL mismatch: $key current='$current' recommended='$wanted'"
     else
+      [[ "$wanted_normalized" != "$wanted" ]] && status=">= rec"
       log_detail "SYSCTL ok: $key=$current"
     fi
     # Colorize current value - green when equal, yellow otherwise
@@ -1021,6 +1192,16 @@ apply_sysctl() {
     require_root
   fi
   log_info "Updating $sysctl_file with fasterdata tuning parameters"
+
+  # Keep buffer maxima that are already above the recommendation
+  local rec_key rec_target
+  for rec_key in net.core.rmem_max net.core.wmem_max net.ipv4.tcp_rmem net.ipv4.tcp_wmem; do
+    rec_target=$(sysctl_target "$rec_key" "$(sysctl -n "$rec_key" 2>/dev/null || true)" "${SYSCTL_RECS[$rec_key]}")
+    if [[ "$rec_target" != "${SYSCTL_RECS[$rec_key]}" ]]; then
+      log_info "Keeping larger $rec_key maximum: ${rec_target##* } (recommended: ${SYSCTL_RECS[$rec_key]##* }; use --lower-buffers to lower it)"
+      SYSCTL_RECS[$rec_key]="$rec_target"
+    fi
+  done
   
   # Skip all actual changes if dry-run
   if [[ $DRY_RUN -eq 1 ]]; then
@@ -1095,8 +1276,9 @@ apply_sysctl() {
 
 iface_audit() {
   local iface="$1"
-  local state txqlen if_speed desired_txqlen qdisc driver
-  state=$(ip -o link show "$iface" 2>/dev/null | awk '{print $9}')
+  local state master txqlen if_speed desired_txqlen qdisc driver
+  state=$(get_iface_state "$iface")
+  master=$(get_iface_master "$iface")
   txqlen=$(cat "/sys/class/net/$iface/tx_queue_len" 2>/dev/null || echo "?")
   if_speed=$(get_iface_speed "$iface")
   desired_txqlen=$(desired_txqlen_for_speed "$if_speed")
@@ -1108,10 +1290,10 @@ iface_audit() {
     [[ -n "$raw_speed" ]] && speed_str="$raw_speed"
   fi
 
-  qdisc=$(tc qdisc show dev "$iface" 2>/dev/null | head -n1 | awk '{print $2,$3,$4}')
+  qdisc=$(get_iface_qdisc "$iface")
   driver="unknown"
   if command -v ethtool >/dev/null 2>&1; then
-    driver=$(ethtool -i "$iface" 2>/dev/null | awk -F': ' '/driver/ {print $2}') || true
+    driver=$(get_iface_driver "$iface")
   fi
 
   local offload_devs offload_issue="ok"
@@ -1134,7 +1316,7 @@ iface_audit() {
     fi
   else
     offload_issue="missing ethtool"
-    MISSING_TOOLS+=("ethtool (dnf install ethtool)")
+    MISSING_TOOLS+=("ethtool ($(pkg_install_hint ethtool))")
   fi
 
   local rings_cur rings_max rings_note=""
@@ -1163,14 +1345,18 @@ iface_audit() {
     qdisc_val="?"
     qdisc_rest=""
   fi
-  if [[ "$qdisc_val" == "fq" ]]; then
-    qdisc_display="$(colorize green "$qdisc_val")${qdisc_rest}"
-  elif [[ "$qdisc_val" == "tbf" ]]; then
+  if [[ "$qdisc_val" == "tbf" ]]; then
     qdisc_display="$(colorize cyan "$qdisc_val")${qdisc_rest}"
+  elif qdisc_is_paced "$qdisc_val"; then
+    qdisc_display="$(colorize green "$qdisc_val")${qdisc_rest}"
+  elif is_stacked_iface "$iface"; then
+    # Not queued here; the member NICs are checked instead
+    qdisc_display="$qdisc"
   else
     qdisc_display="$(colorize yellow "$qdisc_val")${qdisc_rest}"
   fi
   short_line=$(printf "%-12s state=%-7s speed=%-9s txqlen=%-6s(rec>=%-5s) qdisc=%-6s driver=%s" "$iface" "${state:-?}" "$speed_str" "$txqlen_display" "$desired_txqlen" "$qdisc_display" "$driver")
+  [[ -n "$master" ]] && short_line+=" master=$master"
   printf "\n%s" "$short_line"
   local offload_str="offload=${offload_issue}"
   [[ -n "$rings_note" ]] && offload_str+=" $rings_note"
@@ -1205,9 +1391,7 @@ iface_audit() {
   if [[ "$txqlen" != "?" && "$txqlen" -lt "$desired_txqlen" ]]; then
     issues+=("txqlen $txqlen<${desired_txqlen}")
   fi
-  # Extract just the first word of qdisc (e.g., "fq" from "fq 8005: root")
-  local qdisc_type="${qdisc%% *}"
-  if [[ "${qdisc_type:-}" != "fq" && "${qdisc_type:-}" != "tbf" ]]; then
+  if ! is_stacked_iface "$iface" && ! qdisc_is_paced "$qdisc"; then
     issues+=("qdisc=${qdisc:-unknown}")
   fi
   if [[ "$offload_issue" != "ok" ]]; then
@@ -1293,17 +1477,8 @@ iface_packet_pacing_audit() {
     return 0
   fi
 
-  # Check current qdisc - fq enables Linux TCP pacing; tbf indicates explicit rate cap
-  local current_qdisc
-  current_qdisc=$(tc qdisc show dev "$iface" 2>/dev/null | head -n1 || echo "")
-
-  # Accept either fq (TCP pacing) or tbf (explicit cap) as "pacing applied"
-  if [[ "$current_qdisc" == *" fq"* || "$current_qdisc" == fq* || "$current_qdisc" == *" tbf"* ]]; then
-    return 0
-  fi
-
-  # Not found
-  return 1
+  # fq (also as mq children) enables Linux TCP pacing; tbf indicates an explicit rate cap
+  qdisc_is_paced "$(get_iface_qdisc "$iface")"
 }
 
 iface_apply_packet_pacing() {
@@ -1502,7 +1677,7 @@ create_ethtool_persist_service() {
 ensure_tuned_profile() {
   if ! command -v tuned-adm >/dev/null 2>&1; then
     log_warn "tuned-adm not installed; skipping tuned profile"
-    MISSING_TOOLS+=("tuned-adm (dnf install tuned)")
+    MISSING_TOOLS+=("tuned-adm ($(pkg_install_hint tuned))")
     return
   fi
   local active
@@ -1553,7 +1728,7 @@ check_cpu_governor() {
     return
   fi
   if ! command -v cpupower >/dev/null 2>&1; then
-    MISSING_TOOLS+=("cpupower (dnf install kernel-tools)")
+    MISSING_TOOLS+=("cpupower ($(pkg_install_hint cpupower))")
   fi
   local governors
   governors=$(for cf in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do cat "$cf" 2>/dev/null || true; done | sort -u)
@@ -2105,12 +2280,58 @@ capture_sysctl_file_state() {
   echo "$json"
 }
 
+capture_bbr_module_state() {
+  # Capture whether bbr is loaded, and the modules-load.d file that --mode apply may write
+  local loaded=false exists=false content_b64=""
+  has_bbr && loaded=true
+  if [[ -f "$BBR_MODULES_CONF" ]]; then
+    exists=true
+    content_b64=$(base64 -w 0 "$BBR_MODULES_CONF" 2>/dev/null || echo "")
+  fi
+  echo "{\"loaded\":$loaded,\"path\":$(json_quote "$BBR_MODULES_CONF"),\"exists\":$exists,\"content_base64\":$(json_quote "$content_b64")}"
+}
+
+restore_bbr_module_state() {
+  # $1 = saved state JSON. State files from before v1.3.11 have no bbr_module entry.
+  local fields loaded exists content_b64
+  fields=$(printf '%s' "$1" | python3 -c '
+import json, sys
+m = json.load(sys.stdin).get("bbr_module")
+if m: print(m["loaded"], m["exists"], m["content_base64"])' 2>/dev/null || true)
+  if [[ -z "$fields" ]]; then
+    echo "  ✓ tcp_bbr module not recorded in saved state; left as is"
+    return 0
+  fi
+  read -r loaded exists content_b64 <<<"$fields"
+  if [[ "$exists" == "True" ]]; then
+    if printf '%s' "$content_b64" | base64 -d >"$BBR_MODULES_CONF" 2>/dev/null; then
+      echo "  ✓ Restored $BBR_MODULES_CONF"
+    else
+      log_warn "Failed to restore $BBR_MODULES_CONF"
+    fi
+  elif [[ -f "$BBR_MODULES_CONF" ]]; then
+    if rm "$BBR_MODULES_CONF" 2>/dev/null; then
+      echo "  ✓ Removed $BBR_MODULES_CONF (did not exist in saved state)"
+    else
+      log_warn "Failed to remove $BBR_MODULES_CONF"
+    fi
+  fi
+  if [[ "$loaded" == "False" ]] && has_bbr; then
+    if modprobe -r tcp_bbr >/dev/null 2>&1; then
+      echo "  ✓ Unloaded tcp_bbr"
+    else
+      log_warn "tcp_bbr is still in use; it stays loaded until the next reboot"
+    fi
+  fi
+  return 0
+}
+
 capture_interface_state() {
   local iface="$1"
   
   # Get interface state
   local state
-  state=$(ip link show "$iface" 2>/dev/null | awk '/state/ {print $9}' || echo "unknown")
+  state=$(get_iface_state "$iface")
   
   # Get MTU
   local mtu
@@ -2342,6 +2563,9 @@ do_save_state() {
   
   # Sysctl file
   state_json+="\"sysctl_file\":$(capture_sysctl_file_state),"
+
+  # tcp_bbr module
+  state_json+="\"bbr_module\":$(capture_bbr_module_state),"
   
   # Interfaces
   state_json+="\"interfaces\":{"
@@ -2707,6 +2931,11 @@ PY
     fi
   fi
   
+  # Restore tcp_bbr module (after the sysctls, so bbr is no longer the default)
+  echo ""
+  log_info "Restoring tcp_bbr module state..."
+  restore_bbr_module_state "$saved_state"
+
   # Restore interface settings
   echo ""
   log_info "Restoring interface settings..."
@@ -2975,7 +3204,13 @@ print_host_info() {
       recommended_smt="off"
     fi
     # Color based on whether current matches recommended
-    if [[ "$smt_status_raw" == "$recommended_smt" ]]; then
+    local smt_reason
+    smt_reason=$(smt_fixed_reason "$smt_status_raw")
+    if [[ -n "$smt_reason" && "$recommended_smt" == "off" ]]; then
+      smt_status="$(colorize green "$smt_status_raw") ($smt_reason)"
+    elif [[ -n "$smt_reason" ]]; then
+      smt_status="$(colorize yellow "$smt_status_raw") ($smt_reason)"
+    elif [[ "$smt_status_raw" == "$recommended_smt" ]]; then
       smt_status="$(colorize green "$smt_status_raw")"
     else
       smt_status="$(colorize yellow "$smt_status_raw")"
@@ -3010,6 +3245,8 @@ print_host_info() {
   bbrv3_note=""
   if has_bbrv3; then
     bbrv3_note=" (BBRv3 available - preferred)"
+  elif bbr_module_available; then
+    bbrv3_note=" (bbr available as module: modprobe tcp_bbr; persist with $BBR_MODULES_CONF)"
   fi
   local tcp_cc_display
   if [[ "$tcp_cc_current" == "bbr" ]]; then
@@ -3020,9 +3257,10 @@ print_host_info() {
   echo "  TCP Congestion Control: $tcp_cc_display (available: $tcp_cc_available)$bbrv3_note"
   
   # Check IPv6 configuration
-  local ipv6_status
-  if [[ $(check_ipv6_config) -eq 1 ]]; then
-    ipv6_status=$(colorize green "configured")
+  local ipv6_status ipv6_ifaces
+  ipv6_ifaces=$(get_ipv6_ifaces)
+  if [[ -n "$ipv6_ifaces" ]]; then
+    ipv6_status="$(colorize green "configured") (${ipv6_ifaces//,/, })"
   else
     ipv6_status=$(colorize yellow "not configured (consider enabling dual-stack IPv4/IPv6)")
   fi
@@ -3045,7 +3283,18 @@ check_smt() {
     # default to measurement behavior
     recommended_smt="off"
   fi
-  if [[ "$smt_status" != "$recommended_smt" ]]; then
+  local smt_reason
+  smt_reason=$(smt_fixed_reason "$smt_status")
+  if [[ -n "$smt_reason" ]]; then
+    # Writing to smt/control cannot work in these states
+    if [[ "$recommended_smt" == "on" ]]; then
+      log_warn "$smt_reason (recommendation: on for $TARGET_TYPE hosts)"
+      case "$smt_status" in
+        notsupported) echo "SMT control: if the CPU supports SMT/Hyper-Threading, enable it in the BIOS setup";;
+        forceoff) echo "SMT control: to enable, remove nosmt=force from the kernel command line and reboot";;
+      esac
+    fi
+  elif [[ "$smt_status" != "$recommended_smt" ]]; then
     log_warn "SMT is currently $smt_status (recommendation: $recommended_smt for $TARGET_TYPE hosts)"
     echo "SMT control: to enable, run: echo on | sudo tee /sys/devices/system/cpu/smt/control"
     echo "SMT control: to disable, run: echo off | sudo tee /sys/devices/system/cpu/smt/control"
@@ -3064,7 +3313,7 @@ driver_vendor_hint() {
 check_drivers() {
   if ! command -v ethtool >/dev/null 2>&1; then
     log_warn "ethtool not installed; skipping driver version checks"
-    MISSING_TOOLS+=("ethtool (dnf install ethtool)")
+    MISSING_TOOLS+=("ethtool ($(pkg_install_hint ethtool))")
     return
   fi
 
@@ -3075,15 +3324,15 @@ check_drivers() {
     local info
     info=$(ethtool -i "$iface" 2>/dev/null)
     local drv version fw bus
-    drv=$(awk -F': ' '/driver:/ {print $2}' <<<"$info")
-    version=$(awk -F': ' '/version:/ {print $2}' <<<"$info")
-    fw=$(awk -F': ' '/firmware-version:/ {print $2}' <<<"$info")
-    bus=$(awk -F': ' '/bus-info:/ {print $2}' <<<"$info")
+    drv=$(ethtool_info_field "$info" driver)
+    version=$(ethtool_info_field "$info" version)
+    fw=$(ethtool_info_field "$info" firmware-version)
+    bus=$(ethtool_info_field "$info" bus-info)
     local vendor
     vendor=$(driver_vendor_hint "$drv")
     local modpath pkg
     modpath=$(modinfo -n "$drv" 2>/dev/null || true)
-    pkg=$(rpm -q --whatprovides "$modpath" 2>/dev/null | head -n1 || true)
+    pkg=$(module_package "$modpath")
 
     log_detail "Driver $iface: driver=$drv version=${version:-unknown} firmware=${fw:-unknown} vendor=${vendor:-unknown} pkg=${pkg:-unknown} bus=${bus:-unknown}"
     local version_disp fw_disp
@@ -3126,28 +3375,24 @@ print_summary() {
   if [[ "$TARGET_TYPE" == "dtn" ]]; then
     # Check if pacing is actually applied by examining qdisc on interfaces
     local has_pacing=0
-    local pacing_type=""
+    local pacing_type="" pacing_dev current_qdisc
     local ifs
     ifs=$(get_ifaces)
     for iface in $ifs; do
-      current_qdisc=$(tc qdisc show dev "$iface" 2>/dev/null | head -n1 || echo "")
-      if [[ "$current_qdisc" == *" fq"* || "$current_qdisc" == fq* ]]; then
-        has_pacing=1
-        pacing_type="fq"
-        break
-      elif [[ "$current_qdisc" == *" tbf"* ]]; then
-        has_pacing=1
-        pacing_type="tbf"
-        break
-      fi
+      for pacing_dev in $(pacing_devices "$iface"); do
+        current_qdisc=$(get_iface_qdisc "$pacing_dev")
+        if qdisc_is_paced "$current_qdisc"; then
+          has_pacing=1
+          pacing_type="${current_qdisc%% *}"
+          break 2
+        fi
+      done
     done
     
     if [[ $has_pacing -eq 1 ]]; then
-      if [[ "$pacing_type" == "tbf" ]]; then
-        echo "- Packet pacing: ENABLED (qdisc=tbf)"
-      else
-        echo "- Packet pacing: ENABLED (qdisc=fq)"
-      fi
+      echo "- Packet pacing: ENABLED (qdisc=$pacing_type)"
+    elif [[ "$(get_tcp_cc_current)" == "bbr" ]]; then
+      echo "- Packet pacing: BBR flows only (BBR paces itself; fq recommended: --apply-packet-pacing with --mode apply)"
     else
       echo "- Packet pacing: not applied (use --apply-packet-pacing with --mode apply to enable)"
       echo "  Optional: --use-tbf-cap (prefer fq; tbf only when policy requires a cap)"
@@ -3230,6 +3475,7 @@ main() {
       --persist-smt) PERSIST_SMT=1; shift;;
       --apply-tcp-cc) require_arg "$1" "${2-}"; APPLY_TCP_CC="$2"; shift 2;;
       --apply-jumbo) APPLY_JUMBO=1; shift;;
+      --lower-buffers) LOWER_BUFFERS=1; shift;;
       --yes) AUTO_YES=1; shift;;
       --dry-run) DRY_RUN=1; shift;;
           --json) OUTPUT_JSON=1; shift;;
@@ -3306,7 +3552,8 @@ main() {
     fi
     local available_cc
     available_cc=$(get_tcp_cc_available)
-    if ! echo "$available_cc" | grep -qw "$APPLY_TCP_CC"; then
+    # An unloaded bbr module is fine: ensure_bbr loads it before it is needed
+    if ! echo "$available_cc" | grep -qw "$APPLY_TCP_CC" && ! { [[ "$APPLY_TCP_CC" == "bbr" ]] && bbr_module_available; }; then
       echo "ERROR: TCP congestion control '$APPLY_TCP_CC' not available. Available: $available_cc" >&2
       exit 1
     fi
@@ -3360,23 +3607,31 @@ main() {
     echo
     # (no immediate JSON output here; we'll emit JSON after completing interface checks)
   else
-    if ! has_bbr; then
-      log_warn "bbr not available; will set cubic live but leave bbr in config"
-    fi
+    ensure_bbr
     apply_sysctl
     apply_cpu_governor
   fi
 
   ensure_tuned_profile
 
-  local ifs
+  local ifs pacing_dev
   ifs=$(get_ifaces)
   for iface in $ifs; do
     if [[ "$MODE" == "audit" ]]; then
       iface_audit "$iface"
-      if ! iface_packet_pacing_audit "$iface" "$PACKET_PACING_RATE"; then
-        IF_ISSUES+=("$iface: needs packet pacing (DTN target with non-fq qdisc)")
-      fi
+      # Pacing happens on the physical NICs, so check those (once each) for a bond or VLAN
+      for pacing_dev in $(pacing_devices "$iface"); do
+        [[ "$PACING_CHECKED" == *" $pacing_dev "* ]] && continue
+        PACING_CHECKED+="$pacing_dev "
+        if ! iface_packet_pacing_audit "$pacing_dev" "$PACKET_PACING_RATE"; then
+          if [[ "$(get_tcp_cc_current)" == "bbr" ]]; then
+            # Without fq, TCP paces BBR flows with its own timers
+            IF_ISSUES+=("$pacing_dev: BBR paces itself; fq recommended")
+          else
+            IF_ISSUES+=("$pacing_dev: needs packet pacing (DTN target with non-fq qdisc)")
+          fi
+        fi
+      done
     else
       iface_apply "$iface"
       iface_apply_packet_pacing "$iface" "$PACKET_PACING_RATE"
