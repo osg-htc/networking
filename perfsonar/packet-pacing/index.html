@@ -3154,9 +3154,10 @@
 </ul>
 <h3 id="example-tbf-command">Example <code>tbf</code> command<a class="headerlink" href="#example-tbf-command" title="Permanent link">&para;</a></h3>
 <p><div class="highlight"><pre><span></span><code># Cap to 2 Gbps, allow ~1ms burst, 100ms latency budget
-sudo tc qdisc replace dev eth0 root tbf rate 2000mbps burst 250000 latency 100ms
+sudo tc qdisc replace dev eth0 root tbf rate 2000mbit burst 250000 latency 100ms
 </code></pre></div>
-- Burst guidance: Roughly <code>(rate * 1ms) / 8</code> bytes; clamp between ~1500 bytes and ~10MB.
+- In <code>tc</code>, write rates in bits per second as <code>mbit</code> or <code>gbit</code>. <code>tc</code> reads <code>mbps</code> as mega<strong>bytes</strong> per second, which is 8 times more.
+- Burst guidance: Roughly <code>(rate * 1ms) / 8</code> bytes; clamp between ~10,000 bytes (one 9000-byte frame) and ~10MB.
 - Remove tbf: <code>sudo tc qdisc del dev eth0 root</code> or replace with <code>fq</code>.</p>
 <h2 id="interaction-with-tuned">Interaction with tuned<a class="headerlink" href="#interaction-with-tuned" title="Permanent link">&para;</a></h2>
 <ul>
@@ -3169,7 +3170,7 @@ sudo tc qdisc replace dev eth0 root tbf rate 2000mbps burst 250000 latency 100ms
  DTN hosts: Default to <code>fq</code>; add <code>tbf</code> only when a specific cap is required. The tuning script supports both paths:
   - <code>--apply-packet-pacing</code> → sets <code>fq</code> (TCP pacing)
   - <code>--apply-packet-pacing --use-tbf-cap</code> → applies <code>tbf</code> with an auto cap (default ≈ 90% of link speed)
-  - <code>--apply-packet-pacing --tbf-cap-rate 2000mbps</code> → applies <code>tbf</code> with an explicit cap (deprecated alias: <code>--packet-pacing-rate</code>)</p>
+  - <code>--apply-packet-pacing --tbf-cap-rate 20gbit</code> → applies <code>tbf</code> with an explicit cap (deprecated alias: <code>--packet-pacing-rate</code>)</p>
 <h3 id="ui-cues-in-audits">UI cues in audits<a class="headerlink" href="#ui-cues-in-audits" title="Permanent link">&para;</a></h3>
 <ul>
 <li><code>fq</code> is shown in green (preferred)</li>
@@ -3400,43 +3401,33 @@ paths) | Any | 2 Gbps | <code>tc qdisc add dev eth0 root fq maxrate 2gbit</code>
 <h2 id="implementation-using-fasterdata-tuningsh">Implementation: Using fasterdata-tuning.sh<a class="headerlink" href="#implementation-using-fasterdata-tuningsh" title="Permanent link">&para;</a></h2>
 <p>The <code>fasterdata-tuning.sh</code> script includes automated packet pacing configuration for DTN nodes.</p>
 <h3 id="audit-current-state">Audit Current State<a class="headerlink" href="#audit-current-state" title="Permanent link">&para;</a></h3>
-<p>Check what pacing rates are recommended for your DTN:</p>
+<p>Check whether packet pacing is applied on your DTN:</p>
 <div class="highlight"><pre><span></span><code>fasterdata-tuning.sh<span class="w"> </span>--mode<span class="w"> </span>audit<span class="w"> </span>--target<span class="w"> </span>dtn
 </code></pre></div>
-<p>Output shows:</p>
-<ul>
-<li>
-<p>Whether packet pacing is currently applied</p>
-</li>
-<li>
-<p>Recommended default rate: 2 Gbps (2000mbps)</p>
-</li>
-</ul>
+<p>The summary shows whether packet pacing is currently applied.</p>
 <h3 id="apply-packet-pacing">Apply Packet Pacing<a class="headerlink" href="#apply-packet-pacing" title="Permanent link">&para;</a></h3>
-<p>Apply packet pacing with default 2 Gbps rate:</p>
+<p>Apply packet pacing with <code>fq</code>. TCP paces each flow, and the interface has no rate cap:</p>
 <div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>fasterdata-tuning.sh<span class="w"> </span>--mode<span class="w"> </span>apply<span class="w"> </span>--target<span class="w"> </span>dtn<span class="w"> </span>--apply-packet-pacing
 </code></pre></div>
-<p>Apply with custom rate (e.g., for 100G host with 8 streams):</p>
-<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>fasterdata-tuning.sh<span class="w"> </span>--mode<span class="w"> </span>apply<span class="w"> </span>--target<span class="w"> </span>dtn<span class="w"> </span>--apply-packet-pacing<span class="w"> </span>--packet-pacing-rate<span class="w"> </span>10gbps
+<p>Cap the interface with <code>tbf</code>, for example at 90 Gbps on a 100G host. The cap is the total for all streams together, not a rate per stream:</p>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>fasterdata-tuning.sh<span class="w"> </span>--mode<span class="w"> </span>apply<span class="w"> </span>--target<span class="w"> </span>dtn<span class="w"> </span>--apply-packet-pacing<span class="w"> </span>--tbf-cap-rate<span class="w"> </span>90gbit
 </code></pre></div>
-<p>Supported rate units: <code>kbps</code>, <code>mbps</code>, <code>gbps</code>, <code>tbps</code></p>
+<p>Supported rate units: <code>kbit</code>, <code>mbit</code>, <code>gbit</code>, <code>tbit</code>. The script also accepts <code>kbps</code>, <code>mbps</code>, <code>gbps</code> and <code>tbps</code>, and reads them as bits per second. Before v1.3.16 it passed them to <code>tc</code> unchanged, so caps were 8 times too high.</p>
 <p>Examples:</p>
 <ul>
 <li>
-<p><code>2gbps</code> — 2 Gigabits per second</p>
+<p><code>20gbit</code> or <code>20gbps</code> — 20 Gigabits per second</p>
 </li>
 <li>
-<p><code>10000mbps</code> — 10 Gigabits per second (equivalent to 10gbps)</p>
-</li>
-<li>
-<p><code>2000mbps</code> — 2 Gigabits per second (default)</p>
+<p><code>2500mbit</code> — 2.5 Gigabits per second</p>
 </li>
 </ul>
+<p>With <code>--use-tbf-cap</code> and no rate, the cap is 90% of the link speed. If the link speed is unknown (for example, the port is down), no cap is set.</p>
 <h3 id="dry-run-preview">Dry-Run Preview<a class="headerlink" href="#dry-run-preview" title="Permanent link">&para;</a></h3>
 <p>Preview what would be applied without making changes:</p>
 <div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>fasterdata-tuning.sh<span class="w"> </span>--mode<span class="w"> </span>apply<span class="w"> </span>--target<span class="w"> </span>dtn<span class="w"> </span>--apply-packet-pacing<span class="w"> </span>--dry-run
 </code></pre></div>
-<p>Output shows the exact <code>tc</code> commands that would be executed on each interface.</p>
+<p>Output shows the qdisc that would be set on each interface.</p>
 <h3 id="burst-size-calculation">Burst Size Calculation<a class="headerlink" href="#burst-size-calculation" title="Permanent link">&para;</a></h3>
 <p>The script automatically calculates burst size as 1 millisecond worth of packets:</p>
 <ul>
@@ -3453,7 +3444,7 @@ paths) | Any | 2 Gbps | <code>tc qdisc add dev eth0 root fq maxrate 2gbit</code>
 <p>Burst is clamped to safe bounds:</p>
 <ul>
 <li>
-<p><strong>Minimum</strong>: 1,500 bytes (typical MTU size)</p>
+<p><strong>Minimum</strong>: 10,000 bytes (one 9000-byte frame)</p>
 </li>
 <li>
 <p><strong>Maximum</strong>: 10 MB (prevents excessive buffering)</p>
@@ -3578,7 +3569,7 @@ socket option:</p>
 <div class="highlight"><pre><span></span><code><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;sys/socket.h&gt;</span>
 
 <span class="c1">// In your application code:</span>
-<span class="kt">int</span><span class="w"> </span><span class="n">pacing_rate</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2000000000</span><span class="p">;</span><span class="w">  </span><span class="c1">// 2 Gbps in bytes per second</span>
+<span class="kt">int</span><span class="w"> </span><span class="n">pacing_rate</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">250000000</span><span class="p">;</span><span class="w">  </span><span class="c1">// 2 Gbps, given in bytes per second</span>
 <span class="n">setsockopt</span><span class="p">(</span><span class="n">sockfd</span><span class="p">,</span><span class="w"> </span><span class="n">SOL_SOCKET</span><span class="p">,</span><span class="w"> </span><span class="n">SO_MAX_PACING_RATE</span><span class="p">,</span>
 <span class="w">           </span><span class="o">&amp;</span><span class="n">pacing_rate</span><span class="p">,</span><span class="w"> </span><span class="k">sizeof</span><span class="p">(</span><span class="n">pacing_rate</span><span class="p">));</span>
 </code></pre></div>
@@ -3668,7 +3659,7 @@ socket option:</p>
 </li>
 </ol>
 <p><strong>Recommended Configuration for 10G DTN with 4 parallel streams</strong>:</p>
-<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>fasterdata-tuning.sh<span class="w"> </span>--mode<span class="w"> </span>apply<span class="w"> </span>--target<span class="w"> </span>dtn<span class="w"> </span>--apply-packet-pacing<span class="w"> </span>--packet-pacing-rate<span class="w"> </span>2gbps
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>fasterdata-tuning.sh<span class="w"> </span>--mode<span class="w"> </span>apply<span class="w"> </span>--target<span class="w"> </span>dtn<span class="w"> </span>--apply-packet-pacing
 </code></pre></div>
 <p><strong>Expected Result</strong>: Near-line-rate throughput with minimal packet loss.</p>
 <hr />
