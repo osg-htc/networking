@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fasterdata-tuning.sh
 # --------------------
-# Version: 1.3.11
+# Version: 1.3.12
 # Author: Shawn McKee, University of Michigan
 # Acknowledgements: Supported by IRIS-HEP and OSG-LHC
 #
@@ -31,6 +31,9 @@
 #                one-line driver info, apt hints, SMT disabled in firmware, mq with fq children counts as paced).
 #                Load tcp_bbr when it is only a module. Buffer maxima above the recommendation are kept
 #                unless --lower-buffers is given.
+# NEW in v1.3.12: --restore-state restores the saved qdisc (before, always pfifo_fast). The audit no longer stops
+#                when dnf has no kernel data; --json lists each of several --ifaces; --dry-run leaves the
+#                tuned profile alone.
 #
 # Sources: https://fasterdata.es.net/host-tuning/ , /network-tuning/ , /DTN/
 #
@@ -546,7 +549,7 @@ print_json() {
   # Interfaces
   # Read interface list into array to avoid word-splitting issues
   local ifs=()
-  readarray -t ifs <<<"$(get_ifaces)"
+  readarray -t ifs < <(get_ifaces | tr -s ' ' '\n')
   local if_entries="["
   local first_if=1
   for iface in "${ifs[@]}"; do
@@ -1181,7 +1184,7 @@ cache_kernel_versions() {
   RUNNING_KERNEL=$(uname -r 2>/dev/null || true)
   LATEST_KERNEL=""
   if command -v dnf >/dev/null 2>&1; then
-    LATEST_KERNEL=$(dnf -q list --showduplicates kernel 2>/dev/null | grep kernel.x86_64 | awk '{print $2}' | sort -V | tail -1)
+    LATEST_KERNEL=$(dnf -q list --showduplicates kernel 2>/dev/null | grep kernel.x86_64 | awk '{print $2}' | sort -V | tail -1 || true)
   fi
 }
 
@@ -1693,7 +1696,9 @@ ensure_tuned_profile() {
     fi
     echo "tuned-adm active: ${tuned_display} (rec: network-throughput)"
   else
-    if [[ "$active" != "network-throughput" ]]; then
+    if [[ "$active" != "network-throughput" && $DRY_RUN -eq 1 ]]; then
+      log_info "Dry-run: would set tuned profile to network-throughput (skipped)"
+    elif [[ "$active" != "network-throughput" ]]; then
       log_info "Setting tuned profile to network-throughput"
       tuned-adm profile network-throughput || log_warn "Failed to set tuned profile"
     fi
@@ -2324,6 +2329,40 @@ if m: print(m["loaded"], m["exists"], m["content_base64"])' 2>/dev/null || true)
     fi
   fi
   return 0
+}
+
+# Value that follows a word in 'tc qdisc show' output, e.g. "rate" -> "20Gbit"
+qdisc_param() {
+  awk -v key="$2" '{for (i=1; i<NF; i++) if ($i == key) {print $(i+1); exit}}' <<<"$1"
+}
+
+# Restore the root qdisc from a saved 'tc qdisc show' line such as "qdisc mq 0: root".
+# The per-queue qdiscs under mq follow net.core.default_qdisc, which is restored before this.
+restore_iface_qdisc() {
+  local iface="$1" saved="${2#qdisc }"
+  local kind="${saved%% *}"
+  local -a args=("$kind")
+  case "$kind" in
+    fq|fq_codel|pfifo_fast|mq|noqueue) ;;
+    tbf)
+      args+=(rate "$(qdisc_param "$saved" rate)" burst "$(qdisc_param "$saved" burst)" latency "$(qdisc_param "$saved" lat)")
+      ;;
+    *)
+      # Not recorded, or a type this script cannot rebuild: remove ours, so the kernel default returns
+      tc qdisc del dev "$iface" root >/dev/null 2>&1 || true
+      if [[ -z "$kind" || "$kind" == "unknown" ]]; then
+        echo "    ✓ qdisc: kernel default (none in saved state)"
+      else
+        log_warn "Cannot restore qdisc '$kind' on $iface; reset to the kernel default"
+      fi
+      return 0
+      ;;
+  esac
+  if tc qdisc replace dev "$iface" root "${args[@]}" >/dev/null 2>&1; then
+    echo "    ✓ qdisc: ${args[*]}"
+  else
+    log_warn "Failed to restore qdisc for $iface: ${args[*]}"
+  fi
 }
 
 capture_interface_state() {
@@ -2994,31 +3033,7 @@ PY
     # Restore qdisc
     local saved_qdisc
     saved_qdisc=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('interfaces',{}).get('$iface',{}).get('qdisc',''))" 2>/dev/null || echo "")
-    if [[ -n "$saved_qdisc" && "$saved_qdisc" != "unknown" ]]; then
-      # Extract qdisc type (first word)
-      local qdisc_type="${saved_qdisc%% *}"
-      if [[ "$qdisc_type" =~ ^(fq|fq_codel|pfifo_fast|mq|tbf)$ ]]; then
-        if tc qdisc replace dev "$iface" root "$qdisc_type" >/dev/null 2>&1; then
-          echo "    ✓ qdisc: $qdisc_type"
-        else
-          log_warn "Failed to restore qdisc for $iface"
-        fi
-      else
-        # Unsupported qdisc type in saved state; reset to pfifo_fast (kernel default)
-        if tc qdisc replace dev "$iface" root pfifo_fast >/dev/null 2>&1; then
-          echo "    ✓ qdisc: pfifo_fast (saved qdisc '$qdisc_type' not supported)"
-        else
-          log_warn "Failed to restore default qdisc for $iface"
-        fi
-      fi
-    else
-      # No qdisc in saved state (empty or "unknown"); reset to pfifo_fast (kernel default)
-      if tc qdisc replace dev "$iface" root pfifo_fast >/dev/null 2>&1; then
-        echo "    ✓ qdisc: pfifo_fast (reset to default)"
-      else
-        log_warn "Failed to reset qdisc to default for $iface"
-      fi
-    fi
+    restore_iface_qdisc "$iface" "$saved_qdisc"
   done
   
   # Restore ethtool-persist service
