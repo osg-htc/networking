@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fasterdata-tuning.sh
 # --------------------
-# Version: 1.3.12
+# Version: 1.3.13
 # Author: Shawn McKee, University of Michigan
 # Acknowledgements: Supported by IRIS-HEP and OSG-LHC
 #
@@ -34,6 +34,8 @@
 # NEW in v1.3.12: --restore-state restores the saved qdisc (before, always pfifo_fast). The audit no longer stops
 #                when dnf has no kernel data; --json lists each of several --ifaces; --dry-run leaves the
 #                tuned profile alone.
+# NEW in v1.3.13: --restore-state also restores SMT and ring buffer sizes, and no longer stops at the first CPU
+#                governor. --save-state records the current ring sizes (before, always 0).
 #
 # Sources: https://fasterdata.es.net/host-tuning/ , /network-tuning/ , /DTN/
 #
@@ -2331,6 +2333,56 @@ if m: print(m["loaded"], m["exists"], m["content_base64"])' 2>/dev/null || true)
   return 0
 }
 
+# One ring size from 'ethtool -g' output: $2 = current|max, $3 = RX|TX. Prints 0 if unknown.
+ring_size() {
+  awk -v want="$2" -v name="$3:" '
+    /^Pre-set maximums/ {section = "max"}
+    /^Current hardware settings/ {section = "current"}
+    section == want && $1 == name && $2 ~ /^[0-9]+$/ {size = $2; exit}
+    END {print size + 0}' <<<"$1"
+}
+
+# Restore ring sizes. Only sizes that differ are set, because some NICs reset the link on a change.
+restore_iface_rings() {
+  local iface="$1" saved_rx="$2" saved_tx="$3" info
+  local -a args=()
+  info=$(ethtool -g "$iface" 2>/dev/null || true)
+  if [[ "$saved_rx" =~ ^[1-9][0-9]*$ && "$saved_rx" != "$(ring_size "$info" current RX)" ]]; then
+    args+=(rx "$saved_rx")
+  fi
+  if [[ "$saved_tx" =~ ^[1-9][0-9]*$ && "$saved_tx" != "$(ring_size "$info" current TX)" ]]; then
+    args+=(tx "$saved_tx")
+  fi
+  if (( ${#args[@]} == 0 )); then
+    if [[ "$saved_rx" =~ ^[1-9] || "$saved_tx" =~ ^[1-9] ]]; then
+      echo "    ✓ Ring buffers: unchanged"
+    else
+      echo "    ✓ Ring buffers: not in saved state; left as is"
+    fi
+  elif ethtool -G "$iface" "${args[@]}" >/dev/null 2>&1; then
+    echo "    ✓ Ring buffers: ${args[*]}"
+  else
+    log_warn "Failed to restore ring buffers for $iface: ${args[*]}"
+  fi
+}
+
+# Restore the runtime SMT state ($1 = saved smt/control value)
+restore_smt_state() {
+  local saved="$1" control="/sys/devices/system/cpu/smt/control" current
+  current=$(cat "$control" 2>/dev/null || echo "unknown")
+  if [[ "$saved" != "on" && "$saved" != "off" ]]; then
+    echo "  ✓ SMT: no switchable state saved (${saved:-unknown}); left as is"
+  elif [[ "$current" == "$saved" ]]; then
+    echo "  ✓ SMT: $saved (unchanged)"
+  elif [[ "$current" != "on" && "$current" != "off" ]]; then
+    log_warn "Cannot restore SMT to $saved: it cannot be switched on this system now (state: $current)"
+  elif { echo "$saved" >"$control"; } 2>/dev/null; then
+    echo "  ✓ SMT: $saved"
+  else
+    log_warn "Failed to restore SMT to $saved"
+  fi
+}
+
 # Value that follows a word in 'tc qdisc show' output, e.g. "rate" -> "20Gbit"
 qdisc_param() {
   awk -v key="$2" '{for (i=1; i<NF; i++) if ($i == key) {print $(i+1); exit}}' <<<"$1"
@@ -2420,17 +2472,12 @@ capture_interface_state() {
     local ring_info
     ring_info=$(ethtool -g "$iface" 2>/dev/null || echo "")
     local rx_cur rx_max tx_cur tx_max
-    rx_cur=$(echo "$ring_info" | awk '/^RX:/ {getline; print $2; exit}' || echo "0")
-    rx_max=$(echo "$ring_info" | awk '/^RX:/ {print $2; exit}' || echo "0")
-    tx_cur=$(echo "$ring_info" | awk '/^TX:/ {getline; print $2; exit}' || echo "0")
-    tx_max=$(echo "$ring_info" | awk '/^TX:/ {print $2; exit}' || echo "0")
+    rx_cur=$(ring_size "$ring_info" current RX)
+    rx_max=$(ring_size "$ring_info" max RX)
+    tx_cur=$(ring_size "$ring_info" current TX)
+    tx_max=$(ring_size "$ring_info" max TX)
     
     json+="\"ring_buffers\":{"
-    # Handle non-numeric ring buffer values (e.g., "Mini:", empty strings)
-    rx_cur=$(echo "${rx_cur:-0}" | grep -E '^[0-9]+$' || echo "0")
-    rx_max=$(echo "${rx_max:-0}" | grep -E '^[0-9]+$' || echo "0")
-    tx_cur=$(echo "${tx_cur:-0}" | grep -E '^[0-9]+$' || echo "0")
-    tx_max=$(echo "${tx_max:-0}" | grep -E '^[0-9]+$' || echo "0")
     json+="\"rx\":${rx_cur},"
     json+="\"rx_max\":${rx_max},"
     json+="\"tx\":${tx_cur},"
@@ -2525,7 +2572,7 @@ capture_cpu_state() {
       [[ $first -eq 0 ]] && json+=","
       json+="\"cpu$cpu\":$(json_quote "$gov")"
       first=0
-      ((cpu++))
+      cpu=$((cpu + 1))
     done
   fi
   json+="},"
@@ -3030,6 +3077,14 @@ PY
       echo "    ✓ Ethtool features restored (best effort)"
     fi
     
+    # Restore ring buffers (state files from before v1.3.13 have 0 here)
+    if command -v ethtool >/dev/null 2>&1; then
+      local saved_rx saved_tx
+      saved_rx=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('interfaces',{}).get('$iface',{}).get('ring_buffers',{}).get('rx',0))" 2>/dev/null || echo "0")
+      saved_tx=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('interfaces',{}).get('$iface',{}).get('ring_buffers',{}).get('tx',0))" 2>/dev/null || echo "0")
+      restore_iface_rings "$iface" "$saved_rx" "$saved_tx"
+    fi
+
     # Restore qdisc
     local saved_qdisc
     saved_qdisc=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('interfaces',{}).get('$iface',{}).get('qdisc',''))" 2>/dev/null || echo "")
@@ -3080,6 +3135,13 @@ PY
     fi
   fi
   
+  # Restore SMT (before the governors: it decides which CPUs are online)
+  echo ""
+  log_info "Restoring SMT..."
+  local saved_smt
+  saved_smt=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('cpu',{}).get('smt',{}).get('control',''))" 2>/dev/null || echo "")
+  restore_smt_state "$saved_smt"
+
   # Restore CPU governor
   echo ""
   log_info "Restoring CPU governor..."
@@ -3098,7 +3160,7 @@ PY
           log_warn "Failed to restore governor for CPU $cpu"
         fi
       fi
-      ((cpu++))
+      cpu=$((cpu + 1))
     done
   else
     echo "  ✓ CPU governor not supported on this system"
@@ -3131,7 +3193,7 @@ PY
   echo "  - Sysctl parameters restored"
   echo "  - Interface settings restored"
   echo "  - Configuration files restored"
-  echo "  - CPU governor restored"
+  echo "  - SMT and CPU governor restored"
   echo "  - Tuned profile restored"
   echo ""
   echo "Note: Some settings may require a reboot to take full effect."

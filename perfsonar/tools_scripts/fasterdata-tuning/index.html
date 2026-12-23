@@ -3334,7 +3334,7 @@ sudo<span class="w"> </span>/usr/local/bin/fasterdata-tuning.sh<span class="w"> 
 </table>
 <p><strong>Important limitations:</strong></p>
 <ol>
-<li><strong>Hardware-dependent</strong>: Ring buffer sizes are limited by NIC hardware; restoration may fail if hardware doesn't support saved values</li>
+<li><strong>Hardware-dependent</strong>: State files saved before v1.3.13 do not contain the ring buffer sizes. Ring buffer sizes are limited by NIC hardware; restoration may fail if hardware doesn't support saved values</li>
 <li><strong>Hostname-specific</strong>: Restoring a state from a different hostname will trigger a warning but proceed</li>
 <li><strong>NetworkManager</strong>: Connection modifications may cause brief network interruptions</li>
 <li><strong>Side effects</strong>: Changing tuned profile may modify additional sysctls not tracked by this script</li>
