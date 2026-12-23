@@ -74,7 +74,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#unreleased-2026-12-23-fasterdata-tuning-ring-buffer-audit-and-apply-rings" class="md-skip">
+        <a href="#unreleased-2026-12-23-fasterdata-tuning-apply-one-group-of-settings" class="md-skip">
           Skip to content
         </a>
       
@@ -2356,6 +2356,18 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+<h2 id="unreleased-2026-12-23-fasterdata-tuning-apply-one-group-of-settings">[Unreleased] - 2026-12-23 (fasterdata-tuning: apply one group of settings)<a class="headerlink" href="#unreleased-2026-12-23-fasterdata-tuning-apply-one-group-of-settings" title="Permanent link">&para;</a></h2>
+<ul>
+<li>fasterdata-tuning.sh 1.3.15: new option <code>--group</code> for <code>--mode apply</code> changes
+  only the named groups: <code>buffers</code>, <code>queues</code>, <code>nic</code>, <code>pacing</code>, <code>cc</code>, <code>host</code> and
+  <code>boot</code>. Everything else keeps its value, also in <code>90-fasterdata.conf</code> and
+  <code>ethtool-persist.service</code>. Without <code>--group</code>, apply does the same as before.</li>
+<li>fasterdata-tuning.sh 1.3.15: <code>--apply-tcp-cc</code> is now also written to
+  <code>90-fasterdata.conf</code>. Before, the file always said <code>bbr</code>, so the choice was
+  lost at the next boot.</li>
+<li>fasterdata-tuning.sh 1.3.15: <code>--dry-run</code> lists each sysctl and interface
+  setting that apply would change.</li>
+</ul>
 <h2 id="unreleased-2026-12-23-fasterdata-tuning-ring-buffer-audit-and-apply-rings">[Unreleased] - 2026-12-23 (fasterdata-tuning: ring buffer audit and --apply-rings)<a class="headerlink" href="#unreleased-2026-12-23-fasterdata-tuning-ring-buffer-audit-and-apply-rings" title="Permanent link">&para;</a></h2>
 <ul>
 <li>fasterdata-tuning.sh 1.3.14: the audit reports ring buffers below the NIC's

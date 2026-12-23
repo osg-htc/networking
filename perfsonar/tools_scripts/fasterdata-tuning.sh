@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fasterdata-tuning.sh
 # --------------------
-# Version: 1.3.14
+# Version: 1.3.15
 # Author: Shawn McKee, University of Michigan
 # Acknowledgements: Supported by IRIS-HEP and OSG-LHC
 #
@@ -38,6 +38,9 @@
 #                governor. --save-state records the current ring sizes (before, always 0).
 # NEW in v1.3.14: The audit reports ring buffers below the NIC's maximum (before, never). New option --apply-rings
 #                raises them in apply mode; without it, apply leaves them alone.
+# NEW in v1.3.15: --group applies only the named groups of settings (buffers, queues, nic, pacing, cc, host, boot).
+#                --apply-tcp-cc is now also saved for the next boot (before, the file always said bbr).
+#                --dry-run lists each setting it would change.
 #
 # Sources: https://fasterdata.es.net/host-tuning/ , /network-tuning/ , /DTN/
 #
@@ -61,6 +64,7 @@
 #   - Writes sysctl settings to /etc/sysctl.d/90-fasterdata.conf
 #   - Applies live sysctl changes
 #   - Generates /etc/systemd/system/ethtool-persist.service for NIC settings persistence
+#   - Optional: --group GROUP[,GROUP]      -> applies only these groups of settings
 #   - Optional: --apply-tcp-cc ALGORITHM  -> sets TCP congestion control
 #   - Optional: --apply-jumbo              -> sets MTU 9000 on capable NICs
 #   - Optional: --apply-iommu              -> adds iommu=pt to GRUB config
@@ -102,6 +106,8 @@ APPLY_TCP_CC=""
 APPLY_JUMBO=0
 LOWER_BUFFERS=0
 APPLY_RINGS=0
+APPLY_GROUPS=""  # Comma-separated groups for --mode apply; empty means everything
+KNOWN_GROUPS="buffers queues nic pacing cc host boot"
 PACING_CHECKED=" "
 OUTPUT_JSON=0
 
@@ -118,6 +124,14 @@ Options:
   --mode audit|apply      Mode to run (default: audit)
   --ifaces IFACE[,IFACE]  Comma-separated list of interfaces to check
   --target measurement|dtn  Target type for tuning (default: measurement)
+  --group GROUP[,GROUP]   Apply only these groups of settings in --mode apply (default: all). Groups:
+                            buffers  socket and TCP buffer sizes
+                            queues   netdev_max_backlog, txqueuelen
+                            nic      offloads; with --apply-rings, ring buffers; with --apply-jumbo, MTU
+                            pacing   default qdisc and NIC qdisc (fq, or tbf with --use-tbf-cap)
+                            cc       congestion control, MTU probing, TCP options
+                            host     tuned profile, CPU governor
+                            boot     only what --apply-iommu and --apply-smt ask for
   --apply-jumbo           Apply jumbo MTU when --mode apply
   --apply-tcp-cc ALGO     Apply TCP congestion control ALGO in --mode apply
   --apply-rings           Raise NIC ring buffers to their maximum in --mode apply (can briefly drop the link)
@@ -768,6 +782,65 @@ declare -A SYSCTL_RECS=(
   [net.ipv4.tcp_low_latency]=0
 )
 
+# Group a sysctl belongs to, for --group
+sysctl_group() {
+  case "$1" in
+    net.core.netdev_max_backlog) echo queues;;
+    net.core.default_qdisc) echo pacing;;
+    net.core.*|net.ipv4.tcp_rmem|net.ipv4.tcp_wmem) echo buffers;;
+    *) echo cc;;
+  esac
+}
+
+# True if a group of settings is to be applied (always, without --group)
+group_selected() {
+  [[ -z "$APPLY_GROUPS" || ",$APPLY_GROUPS," == *",$1,"* ]]
+}
+
+# Stop if --group is unknown, or leaves out the group that an option belongs to
+validate_groups() {
+  local group
+  [[ -n "$APPLY_GROUPS" ]] || return 0
+  if [[ "$MODE" != "apply" ]]; then
+    echo "ERROR: --group requires --mode apply" >&2
+    exit 1
+  fi
+  # Allow spaces around the commas
+  APPLY_GROUPS="${APPLY_GROUPS//[[:space:]]/}"
+  if [[ -z "${APPLY_GROUPS//,/}" ]]; then
+    echo "ERROR: --group names no group (known: ${KNOWN_GROUPS// /, })" >&2
+    exit 1
+  fi
+  for group in ${APPLY_GROUPS//,/ }; do
+    if [[ " $KNOWN_GROUPS " != *" $group "* ]]; then
+      echo "ERROR: unknown group '$group' (known: ${KNOWN_GROUPS// /, })" >&2
+      exit 1
+    fi
+  done
+  if [[ $LOWER_BUFFERS -eq 1 ]]; then require_group buffers --lower-buffers; fi
+  if [[ $APPLY_RINGS -eq 1 ]]; then require_group nic --apply-rings; fi
+  if [[ $APPLY_JUMBO -eq 1 ]]; then require_group nic --apply-jumbo; fi
+  if [[ $APPLY_PACKET_PACING -eq 1 ]]; then require_group pacing --apply-packet-pacing; fi
+  if [[ -n "$APPLY_TCP_CC" ]]; then require_group cc --apply-tcp-cc; fi
+  if [[ $APPLY_IOMMU -eq 1 ]]; then require_group boot --apply-iommu; fi
+  if [[ -n "$APPLY_SMT" ]]; then require_group boot --apply-smt; fi
+  # Without this check, a cap would be left out and the result measured as if it were there
+  if [[ $USE_TBF_CAP -eq 1 ]] && [[ $APPLY_PACKET_PACING -eq 0 || "$TARGET_TYPE" != "dtn" ]]; then
+    echo "ERROR: a tbf cap needs --apply-packet-pacing and --target dtn" >&2
+    exit 1
+  fi
+  if group_selected boot && [[ $APPLY_IOMMU -eq 0 && -z "$APPLY_SMT" ]]; then
+    echo "ERROR: group boot needs --apply-iommu or --apply-smt" >&2
+    exit 1
+  fi
+}
+
+require_group() {
+  group_selected "$1" && return 0
+  echo "ERROR: $2 belongs to group $1; add it to --group" >&2
+  exit 1
+}
+
 has_bbr() {
   sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw bbr
 }
@@ -1249,7 +1322,16 @@ apply_sysctl() {
 
   # Keep buffer maxima that are already above the recommendation
   local rec_key rec_target
+  # Leave out the settings of groups that are not selected
+  for rec_key in "${!SYSCTL_RECS[@]}"; do
+    if ! group_selected "$(sysctl_group "$rec_key")"; then unset "SYSCTL_RECS[$rec_key]"; fi
+  done
+  if [[ -n "$APPLY_TCP_CC" ]]; then
+    SYSCTL_RECS[net.ipv4.tcp_congestion_control]="$APPLY_TCP_CC"
+  fi
+
   for rec_key in net.core.rmem_max net.core.wmem_max net.ipv4.tcp_rmem net.ipv4.tcp_wmem; do
+    [[ -n "${SYSCTL_RECS[$rec_key]:-}" ]] || continue
     rec_target=$(sysctl_target "$rec_key" "$(sysctl -n "$rec_key" 2>/dev/null || true)" "${SYSCTL_RECS[$rec_key]}")
     if [[ "$rec_target" != "${SYSCTL_RECS[$rec_key]}" ]]; then
       log_info "Keeping larger $rec_key maximum: ${rec_target##* } (recommended: ${SYSCTL_RECS[$rec_key]##* }; use --lower-buffers to lower it)"
@@ -1259,6 +1341,13 @@ apply_sysctl() {
   
   # Skip all actual changes if dry-run
   if [[ $DRY_RUN -eq 1 ]]; then
+    local rec_now
+    for rec_key in $(printf '%s\n' "${!SYSCTL_RECS[@]}" | sort); do
+      rec_now=$(sysctl -n "$rec_key" 2>/dev/null | awk '{$1=$1; print}' || true)
+      if [[ "$rec_now" != "${SYSCTL_RECS[$rec_key]}" ]]; then
+        log_info "Dry-run: would set $rec_key=${SYSCTL_RECS[$rec_key]} (now ${rec_now:-unset})"
+      fi
+    done
     log_info "Dry-run: would update $sysctl_file and apply sysctl settings (skipped)"
     return
   fi
@@ -1295,12 +1384,18 @@ apply_sysctl() {
   fi
   log_detail "--- END $sysctl_file ---"
   
-  if ! has_bbr; then
+  # True if bbr is to be set but the kernel does not have it
+  local bbr_missing=0
+  if [[ "${SYSCTL_RECS[net.ipv4.tcp_congestion_control]:-}" == "bbr" ]] && ! has_bbr; then bbr_missing=1; fi
+  if [[ $bbr_missing -eq 1 ]]; then
     log_warn "bbr not available; falling back to cubic at runtime (file still sets bbr)"
   fi
   log_info "Applying sysctl settings"
   # Use --system to make sure sysctl.d files are read in the correct order
-  sysctl --system >/dev/null 2>&1 || sysctl -p "$sysctl_file" >/dev/null 2>&1 || true
+  # Not with --group: it would also load settings from other groups and other files
+  if [[ -z "$APPLY_GROUPS" ]]; then
+    sysctl --system >/dev/null 2>&1 || sysctl -p "$sysctl_file" >/dev/null 2>&1 || true
+  fi
   # Ensure running kernel receives the exact recommendation by setting live values.
   for key in $(printf '%s\n' "${!SYSCTL_RECS[@]}" | sort); do
     local value
@@ -1323,7 +1418,7 @@ apply_sysctl() {
     fi
   done
   # If bbr missing, set congestion control to cubic live to avoid failure
-  if ! has_bbr; then
+  if [[ $bbr_missing -eq 1 ]]; then
     sysctl -w net.ipv4.tcp_congestion_control=cubic >/dev/null
   fi
 }
@@ -1475,42 +1570,47 @@ iface_audit() {
 
 iface_apply() {
   local iface="$1"
-  
-  # Skip if dry-run
-  if [[ $DRY_RUN -eq 1 ]]; then
-    if [[ $APPLY_RINGS -eq 1 ]]; then apply_iface_rings "$iface"; fi
-    return
-  fi
-  
-  log_info "Tuning interface $iface"
+  local cur desired_txqlen
+  local -a offloads=(gro on gso on tso on rx on tx on)
 
-  # txqueuelen
-  if [[ -f /sys/class/net/$iface/tx_queue_len ]]; then
-    local cur
+  [[ $DRY_RUN -eq 1 ]] || log_info "Tuning interface $iface"
+
+  # txqueuelen, scaled by link speed
+  if group_selected queues && [[ -f /sys/class/net/$iface/tx_queue_len ]]; then
     cur=$(cat "/sys/class/net/$iface/tx_queue_len")
-    # scale queue by link speed and target type
-    local if_speed
-    if_speed=$(get_iface_speed "$iface")
-    local desired_txqlen
-    desired_txqlen=$(desired_txqlen_for_speed "$if_speed")
+    desired_txqlen=$(desired_txqlen_for_speed "$(get_iface_speed "$iface")")
     if [[ "$cur" -lt "$desired_txqlen" ]]; then
-      ip link set dev "$iface" txqueuelen "$desired_txqlen"
+      if [[ $DRY_RUN -eq 1 ]]; then
+        log_info "Dry-run: would set txqueuelen $desired_txqlen on $iface (now $cur)"
+      else
+        ip link set dev "$iface" txqueuelen "$desired_txqlen"
+      fi
     fi
   fi
 
-  if command -v ethtool >/dev/null 2>&1; then
+  if group_selected nic && command -v ethtool >/dev/null 2>&1; then
     # Rings: only on request, because some NICs reset the link on a change
     if [[ $APPLY_RINGS -eq 1 ]]; then
       apply_iface_rings "$iface"
     fi
 
     # Offloads: enable GRO/GSO/TSO, checksums; disable LRO
-    ethtool -K "$iface" gro on gso on tso on rx on tx on >/dev/null 2>&1 || true
-    ethtool -K "$iface" lro off >/dev/null 2>&1 || true
+    if [[ $DRY_RUN -eq 1 ]]; then
+      log_info "Dry-run: would run ethtool -K $iface ${offloads[*]} lro off (skipped)"
+    else
+      ethtool -K "$iface" "${offloads[@]}" >/dev/null 2>&1 || true
+      ethtool -K "$iface" lro off >/dev/null 2>&1 || true
+    fi
   fi
 
   # qdisc fq
-  tc qdisc replace dev "$iface" root fq >/dev/null 2>&1 || true
+  if group_selected pacing; then
+    if [[ $DRY_RUN -eq 1 ]]; then
+      log_info "Dry-run: would set qdisc fq on $iface (now $(get_iface_qdisc "$iface"))"
+    else
+      tc qdisc replace dev "$iface" root fq >/dev/null 2>&1 || true
+    fi
+  fi
 }
 
 iface_packet_pacing_audit() {
@@ -1607,8 +1707,26 @@ create_ethtool_persist_service() {
   
   # Build list of ExecStart commands from applied ethtool changes
   local exec_cmds=()
-  local iface
-  for iface in $(get_ifaces); do
+  local iface ifaces
+  ifaces=" $(get_ifaces | tr '\n' ' ') "
+  # With --group, keep the commands that this run does not replace
+  if [[ -n "$APPLY_GROUPS" && -f "$svcfile" ]]; then
+    local old_cmd old_group old_iface
+    while IFS= read -r old_cmd; do
+      old_group="" old_iface=""
+      if [[ "$old_cmd" =~ /ethtool\ -([GK])\ ([^ ]+) ]]; then
+        old_iface="${BASH_REMATCH[2]}"
+        if [[ "${BASH_REMATCH[1]}" == "K" || $APPLY_RINGS -eq 1 ]]; then old_group="nic"; fi
+      elif [[ "$old_cmd" =~ /ip\ link\ set\ dev\ ([^ ]+)\ txqueuelen ]]; then
+        old_iface="${BASH_REMATCH[1]}" old_group="queues"
+      elif [[ "$old_cmd" =~ /tc\ qdisc\ replace\ dev\ ([^ ]+) ]]; then
+        old_iface="${BASH_REMATCH[1]}" old_group="pacing"
+      fi
+      if [[ -n "$old_group" && "$ifaces" == *" $old_iface "* ]] && group_selected "$old_group"; then continue; fi
+      exec_cmds+=("$old_cmd")
+    done < <(grep '^ExecStart=' "$svcfile" || true)
+  fi
+  for iface in $ifaces; do
     if ! command -v ethtool >/dev/null 2>&1; then
       continue
     fi
@@ -1628,15 +1746,24 @@ create_ethtool_persist_service() {
     fi
     
     # Capture offload settings (all on except LRO off)
-    exec_cmds+=("ExecStart=/sbin/ethtool -K $iface gro on gso on tso on rx on tx on lro off")
+    if group_selected nic; then
+      exec_cmds+=("ExecStart=/sbin/ethtool -K $iface gro on gso on tso on rx on tx on lro off")
+    fi
     
     # Capture txqueuelen
     local txqlen
-    txqlen=$(cat "/sys/class/net/$iface/tx_queue_len" 2>/dev/null)
-    if [[ -n "$txqlen" && "$txqlen" != "?" ]]; then
+    txqlen=$(cat "/sys/class/net/$iface/tx_queue_len" 2>/dev/null || true)
+    if [[ $DRY_RUN -eq 1 && -n "$txqlen" ]]; then
+      # Show the value that apply would have set
+      local desired_txqlen
+      desired_txqlen=$(desired_txqlen_for_speed "$(get_iface_speed "$iface")")
+      if (( txqlen < desired_txqlen )); then txqlen=$desired_txqlen; fi
+    fi
+    if group_selected queues && [[ -n "$txqlen" ]]; then
       exec_cmds+=("ExecStart=/sbin/ip link set dev $iface txqueuelen $txqlen")
     fi
     
+    group_selected pacing || continue
     # Capture qdisc settings: fq by default; if tbf cap is used, persist per-iface rate
     if [[ "$TARGET_TYPE" == "dtn" ]] && [[ $APPLY_PACKET_PACING -eq 1 ]] && [[ $USE_TBF_CAP -eq 1 || -n "$TBF_CAP_RATE" ]]; then
       local effective_rate="$TBF_CAP_RATE"
@@ -3591,6 +3718,7 @@ main() {
       --apply-jumbo) APPLY_JUMBO=1; shift;;
       --lower-buffers) LOWER_BUFFERS=1; shift;;
       --apply-rings) APPLY_RINGS=1; shift;;
+      --group) require_arg "$1" "${2-}"; APPLY_GROUPS+="${APPLY_GROUPS:+,}$2"; shift 2;;
       --yes) AUTO_YES=1; shift;;
       --dry-run) DRY_RUN=1; shift;;
           --json) OUTPUT_JSON=1; shift;;
@@ -3645,6 +3773,7 @@ main() {
   if [[ "$MODE" != "audit" && "$MODE" != "apply" ]]; then
     echo "ERROR: --mode must be audit or apply" >&2; exit 1
   fi
+  validate_groups
   [[ "$MODE" == "apply" ]] && require_root
 
   # Validate apply flags
@@ -3728,12 +3857,15 @@ main() {
     echo
     # (no immediate JSON output here; we'll emit JSON after completing interface checks)
   else
-    ensure_bbr
-    apply_sysctl
-    apply_cpu_governor
+    [[ -z "$APPLY_GROUPS" ]] || log_info "Applying only these groups: ${APPLY_GROUPS//,/, }"
+    if group_selected cc && [[ "${APPLY_TCP_CC:-bbr}" == "bbr" ]]; then ensure_bbr; fi
+    if group_selected buffers || group_selected queues || group_selected pacing || group_selected cc; then
+      apply_sysctl
+    fi
+    if group_selected host; then apply_cpu_governor; fi
   fi
 
-  ensure_tuned_profile
+  if [[ "$MODE" == "audit" ]] || group_selected host; then ensure_tuned_profile; fi
 
   local ifs pacing_dev
   ifs=$(get_ifaces)
@@ -3755,7 +3887,9 @@ main() {
       done
     else
       iface_apply "$iface"
-      iface_apply_packet_pacing "$iface" "$PACKET_PACING_RATE"
+      if group_selected pacing; then
+        iface_apply_packet_pacing "$iface" "$PACKET_PACING_RATE"
+      fi
     fi
   done
 
@@ -3780,7 +3914,9 @@ main() {
   fi
 
   if [[ "$MODE" == "apply" ]]; then
-    create_ethtool_persist_service
+    if group_selected queues || group_selected nic || group_selected pacing; then
+      create_ethtool_persist_service
+    fi
     # Apply optional additional host changes requested via flags
     if [[ $APPLY_IOMMU -eq 1 ]]; then
       apply_iommu

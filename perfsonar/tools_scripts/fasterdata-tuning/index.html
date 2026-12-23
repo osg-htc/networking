@@ -1176,6 +1176,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#apply-one-group-at-a-time" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Apply one group at a time
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#state-management-save--restore-configurations" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2146,6 +2157,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#apply-one-group-at-a-time" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Apply one group at a time
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#state-management-save--restore-configurations" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3107,6 +3129,7 @@ sudo<span class="w"> </span>/usr/local/bin/fasterdata-tuning.sh<span class="w"> 
 </ul>
 <p>Optional apply flags (use with <code>--mode apply</code>):</p>
 <ul>
+<li><code>--group GROUP[,GROUP]</code>: Apply only the named groups of settings. See <a href="#apply-one-group-at-a-time">Apply one group at a time</a>.</li>
 <li><code>--apply-rings</code>: Raise the RX and TX ring buffers to the NIC's maximum, now and at boot (through <code>ethtool-persist.service</code>). Without it, the audit reports small rings but apply does not change them. Resizing rings can briefly drop the link on some NICs, so use it in a maintenance window. Give the option on every later apply run too: each run rewrites the boot service.</li>
 <li><code>--lower-buffers</code>: Also lower <code>rmem_max</code>, <code>wmem_max</code> and the maxima of <code>tcp_rmem</code>/<code>tcp_wmem</code> when they are above the recommendation. By default larger values are kept, and the audit shows them as <code>&gt;= rec</code>. Use it when switching a host from a larger profile to a smaller one (for example <code>measurement</code> to <code>dtn</code>). With <code>--mode audit</code>, larger values are counted as mismatches.</li>
 <li><code>--apply-packet-pacing</code>: Enable packet pacing for DTN interfaces. By default, uses <code>fq</code> (Linux TCP pacing) — preferred.</li>
@@ -3126,6 +3149,61 @@ sudo<span class="w"> </span>/usr/local/bin/fasterdata-tuning.sh<span class="w"> 
 <span class="c1"># Apply with custom IOMMU args</span>
 sudo<span class="w"> </span>/usr/local/bin/fasterdata-tuning.sh<span class="w"> </span>--mode<span class="w"> </span>apply<span class="w"> </span>--apply-iommu<span class="w"> </span>--iommu-args<span class="w"> </span><span class="s2">"intel_iommu=on iommu=pt"</span><span class="w"> </span>--yes
 </code></pre></div>
+<h2 id="apply-one-group-at-a-time">Apply one group at a time<a class="headerlink" href="#apply-one-group-at-a-time" title="Permanent link">&para;</a></h2>
+<p>By default, <code>--mode apply</code> changes everything it recommends. To find out which change helps or hurts, use <code>--group</code> to apply only part of it:</p>
+<table>
+<thead>
+<tr>
+<th>Group</th>
+<th>What it changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>buffers</code></td>
+<td><code>rmem_max</code>, <code>wmem_max</code>, <code>rmem_default</code>, <code>wmem_default</code>, <code>tcp_rmem</code>, <code>tcp_wmem</code></td>
+</tr>
+<tr>
+<td><code>queues</code></td>
+<td><code>netdev_max_backlog</code>, <code>txqueuelen</code></td>
+</tr>
+<tr>
+<td><code>nic</code></td>
+<td>Offloads; ring buffers with <code>--apply-rings</code>; MTU with <code>--apply-jumbo</code></td>
+</tr>
+<tr>
+<td><code>pacing</code></td>
+<td><code>default_qdisc</code> and the qdisc of each interface: <code>fq</code>, or <code>tbf</code> with <code>--apply-packet-pacing --use-tbf-cap</code></td>
+</tr>
+<tr>
+<td><code>cc</code></td>
+<td>Congestion control (BBR, or the one given with <code>--apply-tcp-cc</code>), MTU probing, window scaling, timestamps, SACK</td>
+</tr>
+<tr>
+<td><code>host</code></td>
+<td><code>tuned</code> profile and CPU governor</td>
+</tr>
+<tr>
+<td><code>boot</code></td>
+<td>Only what <code>--apply-iommu</code> and <code>--apply-smt</code> ask for</td>
+</tr>
+</tbody>
+</table>
+<div class="highlight"><pre><span></span><code><span class="nv">S</span><span class="o">=</span>/usr/local/bin/fasterdata-tuning.sh
+sudo<span class="w"> </span><span class="nv">$S</span><span class="w"> </span>--save-state<span class="w"> </span>--label<span class="w"> </span>baseline
+sudo<span class="w"> </span><span class="nv">$S</span><span class="w"> </span>--mode<span class="w"> </span>apply<span class="w"> </span>--target<span class="w"> </span>dtn<span class="w"> </span>--group<span class="w"> </span>buffers<span class="w"> </span>--dry-run<span class="w">   </span><span class="c1"># list the changes</span>
+sudo<span class="w"> </span><span class="nv">$S</span><span class="w"> </span>--mode<span class="w"> </span>apply<span class="w"> </span>--target<span class="w"> </span>dtn<span class="w"> </span>--group<span class="w"> </span>buffers
+<span class="c1"># ... measure ...</span>
+sudo<span class="w"> </span><span class="nv">$S</span><span class="w"> </span>--restore-state<span class="w"> </span>baseline<span class="w"> </span>--yes
+sudo<span class="w"> </span><span class="nv">$S</span><span class="w"> </span>--mode<span class="w"> </span>apply<span class="w"> </span>--target<span class="w"> </span>dtn<span class="w"> </span>--group<span class="w"> </span>queues
+</code></pre></div>
+<ul>
+<li>Groups add up: without a restore in between, settings from an earlier group stay in place.</li>
+<li>An option for a group that is not selected is an error, for example <code>--group buffers --apply-rings</code>.</li>
+<li>To compare BBR with CUBIC, run <code>--group cc --apply-tcp-cc bbr</code> and then <code>--group cc --apply-tcp-cc cubic</code>. Only new connections use the new setting. Keep the same qdisc for both.</li>
+<li>The <code>host</code> group can also change TCP buffers, because the <code>network-throughput</code> profile of <code>tuned</code> sets <code>tcp_rmem</code> and <code>tcp_wmem</code>.</li>
+<li>With <code>fq</code> or <code>fq_codel</code>, the kernel does not use <code>txqueuelen</code>, so in the <code>queues</code> group only <code>netdev_max_backlog</code> has an effect there.</li>
+</ul>
 <h2 id="state-management-save--restore-configurations">State Management: Save &amp; Restore Configurations<a class="headerlink" href="#state-management-save--restore-configurations" title="Permanent link">&para;</a></h2>
 <p><strong>NEW in v1.2.0</strong>: The script now supports saving and restoring system state for testing different tuning configurations.</p>
 <h3 id="quick-testing-workflow">Quick testing workflow<a class="headerlink" href="#quick-testing-workflow" title="Permanent link">&para;</a></h3>
