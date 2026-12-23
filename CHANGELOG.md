@@ -17,6 +17,7 @@ All notable changes to this repository will be documented in this file.
 - **`fasterdata-tuning.sh` v1.3.12**: `--restore-state` restores the saved qdisc instead of `pfifo_fast`; the audit no longer stops silently without `dnf` data; `--json` lists each of several `--ifaces`; `--dry-run` leaves the tuned profile alone.
 - **`fasterdata-tuning.sh` v1.3.13**: `--restore-state` also restores SMT and ring buffer sizes, and no longer stops after the first CPU governor.
 - **`fasterdata-tuning.sh` v1.3.14**: The audit reports ring buffers below the NIC's maximum; the new `--apply-rings` option raises them.
+- **`fasterdata-tuning.sh` v1.3.15**: New option `--group` applies only the named groups of settings, so that each can be tested on its own. `--apply-tcp-cc` is now also saved for the next boot.
 
 ## [1.5.5] - 2026-02-26
 
