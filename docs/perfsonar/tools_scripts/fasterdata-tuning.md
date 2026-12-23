@@ -118,13 +118,16 @@ sudo /usr/local/bin/fasterdata-tuning.sh --mode apply --target dtn --apply-packe
 
 Notes
 -----
- - IOMMU: The script checks whether `iommu=pt` plus vendor-specific flags (`intel_iommu=on` or `amd_iommu=on`) are present. When you run with `--apply-iommu` and `--mode apply`, the script will optionally back up `/etc/default/grub`, append the appropriate IOMMU flags (or use values provided via `--iommu-args`) and regenerate GRUB (using `grubby` or `grub2-mkconfig` where available). Use `--dry-run` to preview the GRUB changes. You may also set `--iommu-args "intel_iommu=on iommu=pt"` to provide custom boot args.
+- IOMMU: The script checks whether `iommu=pt` plus vendor-specific flags (`intel_iommu=on` or `amd_iommu=on`) are present. When you run with `--apply-iommu` and `--mode apply`, the script will optionally back up `/etc/default/grub`, append the appropriate IOMMU flags (or use values provided via `--iommu-args`) and regenerate GRUB (using `grubby` or `grub2-mkconfig` where available). Use `--dry-run` to preview the GRUB changes. You may also set `--iommu-args "intel_iommu=on iommu=pt"` to provide custom boot args.
 - SMT: The script detects SMT status and suggests commands to toggle runtime SMT; persistence requires GRUB edits (kernel cmdline). It does not toggle SMT by default.
 - Apply mode writes to `/etc/sysctl.d/90-fasterdata.conf` and creates `/etc/systemd/system/ethtool-persist.service` when necessary.
+- BBR: if `tcp_bbr` is only available as an unloaded module, apply mode loads it and writes `/etc/modules-load.d/bbr.conf`.
+- Bonds and VLANs: the audit checks packet pacing on the physical NICs below them. A multi-queue NIC is shown as `mq(fq)` when all its queues use `fq`, which counts as paced. `fq_codel` does not pace packets. BBR flows are still paced without `fq`, because TCP does it itself; the audit then only recommends `fq`.
 - **Packet Pacing (DTN only):** For Data Transfer Node targets, the script can apply token bucket filter (tbf) qdisc to pace outgoing traffic. This is recommended when a DTN node handles multiple simultaneous transfers where the effective transfer rate is limited by the minimum of: source read rate, network bandwidth, and destination write rate. See the `--apply-packet-pacing` and `--packet-pacing-rate` flags below. For detailed information on why packet pacing is important and how it works, see the separate [Packet Pacing guide](../packet-pacing.md).
 
 Optional apply flags (use with `--mode apply`):
 
+- `--lower-buffers`: Also lower `rmem_max`, `wmem_max` and the maxima of `tcp_rmem`/`tcp_wmem` when they are above the recommendation. By default larger values are kept, and the audit shows them as `>= rec`. Use it when switching a host from a larger profile to a smaller one (for example `measurement` to `dtn`). With `--mode audit`, larger values are counted as mismatches.
 - `--apply-packet-pacing`: Enable packet pacing for DTN interfaces. By default, uses `fq` (Linux TCP pacing) — preferred.
 - `--use-tbf-cap`: Use `tbf` to apply an interface rate cap instead of `fq`. If no `--tbf-cap-rate` is provided, a default of ~90% of link speed is used.
 - `--tbf-cap-rate RATE`: Explicit `tbf` cap (e.g., `2000mbps`). Implies `--use-tbf-cap`. Deprecated alias: `--packet-pacing-rate`.
@@ -185,7 +188,7 @@ The save/restore functionality captures all settings that `--mode apply` modifie
 
 - Sysctl parameters (TCP buffers, congestion control, etc.)
 - Per-interface settings (txqueuelen, MTU, ring buffers, offload features, qdisc)
-- Configuration files (`/etc/sysctl.d/90-fasterdata.conf`, `/etc/systemd/system/ethtool-persist.service`)
+- Configuration files (`/etc/sysctl.d/90-fasterdata.conf`, `/etc/systemd/system/ethtool-persist.service`, `/etc/modules-load.d/bbr.conf`) and whether `tcp_bbr` is loaded
 - CPU governor settings
 - Tuned profile
 - SMT (Simultaneous Multithreading) state
@@ -337,6 +340,7 @@ sudo /usr/local/bin/fasterdata-tuning.sh --restore-state baseline --yes
 | CPU governor | ✅ Yes | Runtime setting |
 | SMT state | ✅ Yes | Runtime setting |
 | Tuned profile | ✅ Yes | Active profile |
+| `tcp_bbr` kernel module | ✅ Yes | Whether it is loaded, and `/etc/modules-load.d/bbr.conf` |
 | GRUB kernel cmdline | ❌ No | Requires reboot (IOMMU, persistent nosmt); not suitable for testing cycles |
 | Kernel module parameters | ❌ No | Out of scope |
 | Firewall rules | ❌ No | Not modified by this script |
