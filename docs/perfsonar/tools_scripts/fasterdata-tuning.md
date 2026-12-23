@@ -110,7 +110,7 @@ sudo /usr/local/bin/fasterdata-tuning.sh --mode apply --target measurement --ifa
 sudo /usr/local/bin/fasterdata-tuning.sh --mode apply --target dtn --apply-packet-pacing
 
 # Apply with explicit interface cap using tbf
-sudo /usr/local/bin/fasterdata-tuning.sh --mode apply --target dtn --apply-packet-pacing --use-tbf-cap --tbf-cap-rate 5gbps
+sudo /usr/local/bin/fasterdata-tuning.sh --mode apply --target dtn --apply-packet-pacing --tbf-cap-rate 20gbit
 
 # Audit packet pacing settings
 /usr/local/bin/fasterdata-tuning.sh --mode audit --target dtn
@@ -131,8 +131,8 @@ Optional apply flags (use with `--mode apply`):
 - `--apply-rings`: Raise the RX and TX ring buffers to the NIC's maximum, now and at boot (through `ethtool-persist.service`). Without it, the audit reports small rings but apply does not change them. Resizing rings can briefly drop the link on some NICs, so use it in a maintenance window. Give the option on every later apply run too: each run rewrites the boot service.
 - `--lower-buffers`: Also lower `rmem_max`, `wmem_max` and the maxima of `tcp_rmem`/`tcp_wmem` when they are above the recommendation. By default larger values are kept, and the audit shows them as `>= rec`. Use it when switching a host from a larger profile to a smaller one (for example `measurement` to `dtn`). With `--mode audit`, larger values are counted as mismatches.
 - `--apply-packet-pacing`: Enable packet pacing for DTN interfaces. By default, uses `fq` (Linux TCP pacing) — preferred.
-- `--use-tbf-cap`: Use `tbf` to apply an interface rate cap instead of `fq`. If no `--tbf-cap-rate` is provided, a default of ~90% of link speed is used.
-- `--tbf-cap-rate RATE`: Explicit `tbf` cap (e.g., `2000mbps`). Implies `--use-tbf-cap`. Deprecated alias: `--packet-pacing-rate`.
+- `--use-tbf-cap`: Use `tbf` to apply an interface rate cap instead of `fq`. If no `--tbf-cap-rate` is provided, a default of ~90% of link speed is used, or no cap if the link speed is unknown.
+- `--tbf-cap-rate RATE`: Explicit `tbf` cap for the whole interface, in bits per second (e.g., `20gbit` or `20gbps`). Implies `--use-tbf-cap`. Deprecated alias: `--packet-pacing-rate`.
 - `--apply-iommu`: Edit GRUB to add `iommu=pt` and vendor-specific flags (e.g., `intel_iommu=on iommu=pt`) to the kernel cmdline and regenerate GRUB. On EL9/BLS systems the script will use `grubby` to update kernel entries; otherwise it falls back to `grub2-mkconfig -o /boot/grub2/grub.cfg` or `update-grub` as available. Requires confirmation or `--yes` to skip the interactive prompt.
 - `--iommu-args ARGS`: Provide custom kernel cmdline arguments to apply for IOMMU (e.g., `intel_iommu=on iommu=pt`). When set, these args override vendor-appropriate defaults.
 - `--apply-smt on|off`: Toggle SMT state at runtime. Requires `--mode apply`. Example: `--apply-smt off`.

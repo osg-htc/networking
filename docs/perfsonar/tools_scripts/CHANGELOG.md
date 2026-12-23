@@ -1,6 +1,20 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+## [Unreleased] - 2026-12-23 (fasterdata-tuning: tbf rate cap)
+
+- fasterdata-tuning.sh 1.3.16: the `tbf` cap was 8 times too high, because `tc`
+  reads `mbps` as megabytes per second. The default cap on a 25G port was
+  180 Gbit/s; it is now 22.5 Gbit/s. `2000mbps` and `2gbps` now mean bits per
+  second, as documented; `mbit` and `gbit` work as before.
+- **Check before upgrading:** an explicit rate now really caps the whole
+  interface. The packet pacing guide suggested 2 Gbps for a 10G host, meant per
+  stream; use `--apply-packet-pacing` without a rate for that.
+- Hosts that already have a cap keep the old one until apply is run again.
+- fasterdata-tuning.sh 1.3.16: no default cap when the link speed is unknown
+  (before, a fixed rate); an invalid rate stops before anything is changed; the
+  burst is at least one 9000-byte frame; `--dry-run` shows the cap.
+
 ## [Unreleased] - 2026-12-23 (fasterdata-tuning: apply one group of settings)
 
 - fasterdata-tuning.sh 1.3.15: new option `--group` for `--mode apply` changes

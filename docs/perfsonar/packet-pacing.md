@@ -26,9 +26,10 @@ This document explains how Linux packet pacing works with the `fq` (Fair Queue) 
 ### Example `tbf` command
 ```
 # Cap to 2 Gbps, allow ~1ms burst, 100ms latency budget
-sudo tc qdisc replace dev eth0 root tbf rate 2000mbps burst 250000 latency 100ms
+sudo tc qdisc replace dev eth0 root tbf rate 2000mbit burst 250000 latency 100ms
 ```
-- Burst guidance: Roughly `(rate * 1ms) / 8` bytes; clamp between ~1500 bytes and ~10MB.
+- In `tc`, write rates in bits per second as `mbit` or `gbit`. `tc` reads `mbps` as mega**bytes** per second, which is 8 times more.
+- Burst guidance: Roughly `(rate * 1ms) / 8` bytes; clamp between ~10,000 bytes (one 9000-byte frame) and ~10MB.
 - Remove tbf: `sudo tc qdisc del dev eth0 root` or replace with `fq`.
 
 ## Interaction with tuned
@@ -41,7 +42,7 @@ sudo tc qdisc replace dev eth0 root tbf rate 2000mbps burst 250000 latency 100ms
  DTN hosts: Default to `fq`; add `tbf` only when a specific cap is required. The tuning script supports both paths:
   - `--apply-packet-pacing` → sets `fq` (TCP pacing)
   - `--apply-packet-pacing --use-tbf-cap` → applies `tbf` with an auto cap (default ≈ 90% of link speed)
-  - `--apply-packet-pacing --tbf-cap-rate 2000mbps` → applies `tbf` with an explicit cap (deprecated alias: `--packet-pacing-rate`)
+  - `--apply-packet-pacing --tbf-cap-rate 20gbit` → applies `tbf` with an explicit cap (deprecated alias: `--packet-pacing-rate`)
 
 ### UI cues in audits
  - `fq` is shown in green (preferred)
@@ -239,41 +240,37 @@ The `fasterdata-tuning.sh` script includes automated packet pacing configuration
 
 ### Audit Current State
 
-Check what pacing rates are recommended for your DTN:
+Check whether packet pacing is applied on your DTN:
 
 ```bash
 fasterdata-tuning.sh --mode audit --target dtn
 ```
 
-Output shows:
-
-- Whether packet pacing is currently applied
-
-- Recommended default rate: 2 Gbps (2000mbps)
+The summary shows whether packet pacing is currently applied.
 
 ### Apply Packet Pacing
 
-Apply packet pacing with default 2 Gbps rate:
+Apply packet pacing with `fq`. TCP paces each flow, and the interface has no rate cap:
 
 ```bash
 sudo fasterdata-tuning.sh --mode apply --target dtn --apply-packet-pacing
 ```
 
-Apply with custom rate (e.g., for 100G host with 8 streams):
+Cap the interface with `tbf`, for example at 90 Gbps on a 100G host. The cap is the total for all streams together, not a rate per stream:
 
 ```bash
-sudo fasterdata-tuning.sh --mode apply --target dtn --apply-packet-pacing --packet-pacing-rate 10gbps
+sudo fasterdata-tuning.sh --mode apply --target dtn --apply-packet-pacing --tbf-cap-rate 90gbit
 ```
 
-Supported rate units: `kbps`, `mbps`, `gbps`, `tbps`
+Supported rate units: `kbit`, `mbit`, `gbit`, `tbit`. The script also accepts `kbps`, `mbps`, `gbps` and `tbps`, and reads them as bits per second. Before v1.3.16 it passed them to `tc` unchanged, so caps were 8 times too high.
 
 Examples:
 
-- `2gbps` — 2 Gigabits per second
+- `20gbit` or `20gbps` — 20 Gigabits per second
 
-- `10000mbps` — 10 Gigabits per second (equivalent to 10gbps)
+- `2500mbit` — 2.5 Gigabits per second
 
-- `2000mbps` — 2 Gigabits per second (default)
+With `--use-tbf-cap` and no rate, the cap is 90% of the link speed. If the link speed is unknown (for example, the port is down), no cap is set.
 
 ### Dry-Run Preview
 
@@ -283,7 +280,7 @@ Preview what would be applied without making changes:
 sudo fasterdata-tuning.sh --mode apply --target dtn --apply-packet-pacing --dry-run
 ```
 
-Output shows the exact `tc` commands that would be executed on each interface.
+Output shows the qdisc that would be set on each interface.
 
 ### Burst Size Calculation
 
@@ -297,7 +294,7 @@ The script automatically calculates burst size as 1 millisecond worth of packets
 
 Burst is clamped to safe bounds:
 
-- **Minimum**: 1,500 bytes (typical MTU size)
+- **Minimum**: 10,000 bytes (one 9000-byte frame)
 
 - **Maximum**: 10 MB (prevents excessive buffering)
 
@@ -456,7 +453,7 @@ socket option:
 #include <sys/socket.h>
 
 // In your application code:
-int pacing_rate = 2000000000;  // 2 Gbps in bytes per second
+int pacing_rate = 250000000;  // 2 Gbps, given in bytes per second
 setsockopt(sockfd, SOL_SOCKET, SO_MAX_PACING_RATE,
            &pacing_rate, sizeof(pacing_rate));
 ```
@@ -526,7 +523,7 @@ setsockopt(sockfd, SOL_SOCKET, SO_MAX_PACING_RATE,
 **Recommended Configuration for 10G DTN with 4 parallel streams**:
 
 ```bash
-sudo fasterdata-tuning.sh --mode apply --target dtn --apply-packet-pacing --packet-pacing-rate 2gbps
+sudo fasterdata-tuning.sh --mode apply --target dtn --apply-packet-pacing
 ```
 
 **Expected Result**: Near-line-rate throughput with minimal packet loss.
