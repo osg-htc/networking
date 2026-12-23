@@ -348,7 +348,7 @@ sudo /usr/local/bin/fasterdata-tuning.sh --restore-state baseline --yes
 
 **Important limitations:**
 
-1. **Hardware-dependent**: Ring buffer sizes are limited by NIC hardware; restoration may fail if hardware doesn't support saved values
+1. **Hardware-dependent**: State files saved before v1.3.13 do not contain the ring buffer sizes. Ring buffer sizes are limited by NIC hardware; restoration may fail if hardware doesn't support saved values
 2. **Hostname-specific**: Restoring a state from a different hostname will trigger a warning but proceed
 3. **NetworkManager**: Connection modifications may cause brief network interruptions
 4. **Side effects**: Changing tuned profile may modify additional sysctls not tracked by this script
