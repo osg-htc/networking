@@ -5,6 +5,16 @@
 
 All notable changes to this repository will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **`fasterdata-tuning.sh` v1.3.11**: Socket and TCP buffer maxima above the recommendation are kept and no longer reported as mismatches; use the new `--lower-buffers` option to lower them. `--mode apply` loads `tcp_bbr` when it is only available as a module.
+
+### Fixed
+
+- **`fasterdata-tuning.sh` v1.3.11**: Audit output on bonded and Ubuntu hosts (IPv6 detection, link state, driver lines, install hints, SMT advice, `mq` qdiscs). Details in `docs/perfsonar/tools_scripts/CHANGELOG.md`.
+
 ## [1.5.5] - 2026-02-26
 
 ### Added

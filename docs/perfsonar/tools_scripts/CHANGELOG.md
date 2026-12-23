@@ -1,6 +1,31 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+## [Unreleased] - 2026-12-23 (fasterdata-tuning: bonded and Ubuntu hosts)
+
+- fasterdata-tuning.sh 1.3.11: audit fixes found on NET2's bonded dCache pools
+  (AlmaLinux 9 and Ubuntu 24.04):
+  - IPv6 is looked for on every interface, not only the tuned NICs, and the
+    interfaces are named. Before, an address on a bond or VLAN was missed.
+  - The state of a bond member is its link state (`UP`), not the bond's name;
+    the bond is shown as `master=bond0`.
+  - Driver info fits on one line; `version` no longer picks up
+    `firmware-version` and `expansion-rom-version`.
+  - The driver's package is also found with `dpkg`, and install hints name the
+    `apt` packages on Debian and Ubuntu.
+  - bbr that is only an unloaded module is reported as such. `--mode apply`
+    loads `tcp_bbr` and writes `/etc/modules-load.d/bbr.conf`; save/restore
+    covers both.
+  - No `smt/control` command is suggested when SMT cannot be switched at
+    runtime (disabled in firmware, or `nosmt=force`).
+  - A multi-queue NIC is shown as `mq(fq)` or `mq(fq_codel)`, and `mq` with
+    only `fq` children counts as paced. `fq_codel` no longer counts as `fq`.
+    For a bond or VLAN, pacing is checked on the NICs below it.
+- fasterdata-tuning.sh 1.3.11: **changed behaviour**: `rmem_max`, `wmem_max`
+  and the maxima of `tcp_rmem`/`tcp_wmem` above the recommendation are no
+  longer mismatches (shown as `>= rec`), and `--mode apply` keeps them. The new
+  option `--lower-buffers` restores the old behaviour.
+
 ## [Unreleased] - 2026-12-12 (lsregistration multi-nic: IPv6 host_name)
 
 - perfSONAR-update-lsregistration.sh 1.2.1: `multi-nic` writes a NIC's public
