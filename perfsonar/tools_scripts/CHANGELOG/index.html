@@ -74,7 +74,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#unreleased-2026-12-23-fasterdata-tuning-tbf-rate-cap" class="md-skip">
+        <a href="#unreleased-2026-12-31-fasterdata-tuning-complete-and-checked-restore" class="md-skip">
           Skip to content
         </a>
       
@@ -2356,6 +2356,29 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+<h2 id="unreleased-2026-12-31-fasterdata-tuning-complete-and-checked-restore">[Unreleased] - 2026-12-31 (fasterdata-tuning: complete and checked restore)<a class="headerlink" href="#unreleased-2026-12-31-fasterdata-tuning-complete-and-checked-restore" title="Permanent link">&para;</a></h2>
+<ul>
+<li>fasterdata-tuning.sh 1.3.17: <code>--restore-state</code> compares the host with the
+  saved state at the end, lists every setting that still differs, and exits
+  with status 2 if there are any. Before, it always reported success. Scripts
+  that check the exit status can now stop on an incomplete restore.</li>
+<li>fasterdata-tuning.sh 1.3.17: save and restore cover more (found by NET2):</li>
+<li>Options of <code>fq</code> and <code>fq_codel</code>, also per queue. Before, a recreated qdisc
+    could get another quantum, which the kernel takes from the MTU.</li>
+<li>Each offload. Before, restoring <code>tcp-segmentation-offload</code> also switched on
+    members that were off, such as <code>tx-tcp-mangleid-segmentation</code>.</li>
+<li><code>tcp_allowed_congestion_control</code>: <code>bbr</code> stayed allowed after a restore.</li>
+<li>The tuned profile is now restored first, because it changes sysctls.</li>
+<li>State files from earlier versions still work, but do not have the new
+  settings. Save a new state after upgrading.</li>
+<li>fasterdata-tuning.sh 1.3.17: <code>--diff-state</code> compares everything that is
+  saved, not only sysctls, MTU and <code>txqueuelen</code>.</li>
+<li>fasterdata-tuning.sh 1.3.17: <strong>changed behaviour</strong>: apply sets <code>fq</code> on each
+  queue of a multi-queue NIC (<code>mq</code> with <code>fq</code>). Before, it replaced the queues
+  with a single <code>fq</code>, whose lock and packet limit all queues share.</li>
+<li>fasterdata-tuning.sh 1.3.17: the audit no longer reports SMT as on when no
+  core runs two threads. New field <code>smt_active</code> in <code>--json</code>.</li>
+</ul>
 <h2 id="unreleased-2026-12-23-fasterdata-tuning-tbf-rate-cap">[Unreleased] - 2026-12-23 (fasterdata-tuning: tbf rate cap)<a class="headerlink" href="#unreleased-2026-12-23-fasterdata-tuning-tbf-rate-cap" title="Permanent link">&para;</a></h2>
 <ul>
 <li>fasterdata-tuning.sh 1.3.16: the <code>tbf</code> cap was 8 times too high, because <code>tc</code>

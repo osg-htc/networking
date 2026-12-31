@@ -3121,10 +3121,10 @@ sudo<span class="w"> </span>/usr/local/bin/fasterdata-tuning.sh<span class="w"> 
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
 <li>IOMMU: The script checks whether <code>iommu=pt</code> plus vendor-specific flags (<code>intel_iommu=on</code> or <code>amd_iommu=on</code>) are present. When you run with <code>--apply-iommu</code> and <code>--mode apply</code>, the script will optionally back up <code>/etc/default/grub</code>, append the appropriate IOMMU flags (or use values provided via <code>--iommu-args</code>) and regenerate GRUB (using <code>grubby</code> or <code>grub2-mkconfig</code> where available). Use <code>--dry-run</code> to preview the GRUB changes. You may also set <code>--iommu-args "intel_iommu=on iommu=pt"</code> to provide custom boot args.</li>
-<li>SMT: The script detects SMT status and suggests commands to toggle runtime SMT; persistence requires GRUB edits (kernel cmdline). It does not toggle SMT by default.</li>
+<li>SMT: If <code>smt/control</code> says <code>on</code> but no core runs two threads, the audit says so; SMT is then probably disabled in the BIOS. The script detects SMT status and suggests commands to toggle runtime SMT; persistence requires GRUB edits (kernel cmdline). It does not toggle SMT by default.</li>
 <li>Apply mode writes to <code>/etc/sysctl.d/90-fasterdata.conf</code> and creates <code>/etc/systemd/system/ethtool-persist.service</code> when necessary.</li>
 <li>BBR: if <code>tcp_bbr</code> is only available as an unloaded module, apply mode loads it and writes <code>/etc/modules-load.d/bbr.conf</code>.</li>
-<li>Bonds and VLANs: the audit checks packet pacing on the physical NICs below them. A multi-queue NIC is shown as <code>mq(fq)</code> when all its queues use <code>fq</code>, which counts as paced. <code>fq_codel</code> does not pace packets. BBR flows are still paced without <code>fq</code>, because TCP does it itself; the audit then only recommends <code>fq</code>.</li>
+<li>Bonds and VLANs: the audit checks packet pacing on the physical NICs below them. Apply mode sets <code>fq</code> on each queue of a multi-queue NIC (<code>mq</code> with <code>fq</code>), so that the queues do not share one lock and one packet limit. A multi-queue NIC is shown as <code>mq(fq)</code> when all its queues use <code>fq</code>, which counts as paced. <code>fq_codel</code> does not pace packets. BBR flows are still paced without <code>fq</code>, because TCP does it itself; the audit then only recommends <code>fq</code>.</li>
 <li><strong>Packet Pacing (DTN only):</strong> For Data Transfer Node targets, the script can apply token bucket filter (tbf) qdisc to pace outgoing traffic. This is recommended when a DTN node handles multiple simultaneous transfers where the effective transfer rate is limited by the minimum of: source read rate, network bandwidth, and destination write rate. See the <code>--apply-packet-pacing</code> and <code>--packet-pacing-rate</code> flags below. For detailed information on why packet pacing is important and how it works, see the separate <a href="../../packet-pacing/">Packet Pacing guide</a>.</li>
 </ul>
 <p>Optional apply flags (use with <code>--mode apply</code>):</p>
@@ -3173,7 +3173,7 @@ sudo<span class="w"> </span>/usr/local/bin/fasterdata-tuning.sh<span class="w"> 
 </tr>
 <tr>
 <td><code>pacing</code></td>
-<td><code>default_qdisc</code> and the qdisc of each interface: <code>fq</code>, or <code>tbf</code> with <code>--apply-packet-pacing --use-tbf-cap</code></td>
+<td><code>default_qdisc</code> and the qdisc of each interface: <code>fq</code> (on each queue of a multi-queue NIC), or <code>tbf</code> with <code>--apply-packet-pacing --use-tbf-cap</code></td>
 </tr>
 <tr>
 <td><code>cc</code></td>
@@ -3234,8 +3234,8 @@ sudo<span class="w"> </span>/usr/local/bin/fasterdata-tuning.sh<span class="w"> 
 </ol>
 <p>The save/restore functionality captures all settings that <code>--mode apply</code> modifies, including:</p>
 <ul>
-<li>Sysctl parameters (TCP buffers, congestion control, etc.)</li>
-<li>Per-interface settings (txqueuelen, MTU, ring buffers, offload features, qdisc)</li>
+<li>Sysctl parameters (TCP buffers, congestion control and the allowed algorithms, etc.)</li>
+<li>Per-interface settings (txqueuelen, MTU, ring buffers, each offload, qdiscs with their options)</li>
 <li>Configuration files (<code>/etc/sysctl.d/90-fasterdata.conf</code>, <code>/etc/systemd/system/ethtool-persist.service</code>, <code>/etc/modules-load.d/bbr.conf</code>) and whether <code>tcp_bbr</code> is loaded</li>
 <li>CPU governor settings</li>
 <li>Tuned profile</li>
@@ -3277,7 +3277,7 @@ File: 20251210-150000-tuned-measurement.json
   Path: /var/lib/fasterdata-tuning/saved-states/20251210-150000-tuned-measurement.json
 </code></pre></div>
 <h3 id="compare-current-vs-saved-state">Compare Current vs Saved State<a class="headerlink" href="#compare-current-vs-saved-state" title="Permanent link">&para;</a></h3>
-<p>Show differences between current configuration and a saved state:</p>
+<p>Show differences between current configuration and a saved state. Everything in the state file is compared:</p>
 <div class="highlight"><pre><span></span><code><span class="c1"># Compare using label</span>
 /usr/local/bin/fasterdata-tuning.sh<span class="w"> </span>--diff-state<span class="w"> </span>baseline
 
@@ -3304,7 +3304,14 @@ sudo<span class="w"> </span>/usr/local/bin/fasterdata-tuning.sh<span class="w"> 
 <li>CPU governor</li>
 <li>Tuned profile</li>
 <li>Reports success/failure for each component</li>
+<li>Compares the host with the saved state and lists every setting that still differs</li>
 </ol>
+<p>The exit status is 0 if everything matches and 2 if something still differs (or could not be compared), so a test script can stop there. For example, a NIC may refuse a value:</p>
+<div class="highlight"><pre><span></span><code>[WARN] State restored, but these settings differ from the saved state:
+  ens1f0np0 mtu: 9000 (saved: 9216)
+</code></pre></div>
+<p>A <code>tcp_bbr</code> module that is still in use stays loaded until the next reboot. This is not counted as a difference; <code>bbr</code> is removed from the allowed algorithms if it was not there before.</p>
+<p>State files from before v1.3.17 do not have qdisc options, single offloads or the allowed algorithms, so these are neither restored nor compared. Save a new state after upgrading.</p>
 <h3 id="delete-saved-state">Delete Saved State<a class="headerlink" href="#delete-saved-state" title="Permanent link">&para;</a></h3>
 <p>Remove a saved state file:</p>
 <div class="highlight"><pre><span></span><code><span class="c1"># Delete using label (requires root)</span>

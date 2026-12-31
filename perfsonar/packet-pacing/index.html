@@ -3178,7 +3178,7 @@ sudo tc qdisc replace dev eth0 root tbf rate 2000mbit burst 250000 latency 100ms
 </ul>
 <h2 id="verification">Verification<a class="headerlink" href="#verification" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Show qdisc: <code>tc qdisc show dev &lt;if&gt;</code> should report <code>fq ...</code> or <code>tbf ...</code> at root.</li>
+<li>Show qdisc: <code>tc qdisc show dev &lt;if&gt;</code> should report <code>fq ...</code> or <code>tbf ...</code> at root, or <code>mq</code> at root with <code>fq</code> on every queue.</li>
 <li>Check sysctl: <code>sysctl -n net.core.default_qdisc</code> should be <code>fq</code> under <code>network-throughput</code> tuned profile.</li>
 <li>Application-level: Tools like <code>iperf3</code> may set <code>SO_MAX_PACING_RATE</code>; otherwise kernel TCP pacing applies with <code>fq</code>.</li>
 </ul>
@@ -3506,7 +3506,9 @@ iperf3<span class="w"> </span>-c<span class="w"> </span>&lt;receiver&gt;<span cl
 <hr />
 <h2 id="common-issues-and-troubleshooting">Common Issues and Troubleshooting<a class="headerlink" href="#common-issues-and-troubleshooting" title="Permanent link">&para;</a></h2>
 <h3 id="issue-pacing-not-applied">Issue: Pacing Not Applied<a class="headerlink" href="#issue-pacing-not-applied" title="Permanent link">&para;</a></h3>
-<p><strong>Symptom</strong>: <code>tc qdisc show</code> shows <code>qdisc mq</code> instead of <code>qdisc fq</code></p>
+<p><strong>Symptom</strong>: <code>tc qdisc show</code> shows <code>qdisc mq</code> with <code>fq_codel</code> (or another qdisc) on the queues</p>
+<p><code>qdisc mq</code> with <code>qdisc fq</code> on every queue is correct on a multi-queue NIC: each queue paces its own flows. The tuning
+script sets it this way since v1.3.17; earlier versions set a single <code>fq</code> for the whole NIC.</p>
 <p><strong>Solution</strong>: Ensure <code>/etc/sysctl.conf</code> contains:</p>
 <div class="highlight"><pre><span></span><code>net.core.default_qdisc<span class="w"> </span><span class="o">=</span><span class="w"> </span>fq
 sysctl<span class="w"> </span>-p
