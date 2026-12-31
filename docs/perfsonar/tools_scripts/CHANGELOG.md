@@ -1,6 +1,29 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+## [Unreleased] - 2026-12-31 (fasterdata-tuning: complete and checked restore)
+
+- fasterdata-tuning.sh 1.3.17: `--restore-state` compares the host with the
+  saved state at the end, lists every setting that still differs, and exits
+  with status 2 if there are any. Before, it always reported success. Scripts
+  that check the exit status can now stop on an incomplete restore.
+- fasterdata-tuning.sh 1.3.17: save and restore cover more (found by NET2):
+  - Options of `fq` and `fq_codel`, also per queue. Before, a recreated qdisc
+    could get another quantum, which the kernel takes from the MTU.
+  - Each offload. Before, restoring `tcp-segmentation-offload` also switched on
+    members that were off, such as `tx-tcp-mangleid-segmentation`.
+  - `tcp_allowed_congestion_control`: `bbr` stayed allowed after a restore.
+  - The tuned profile is now restored first, because it changes sysctls.
+- State files from earlier versions still work, but do not have the new
+  settings. Save a new state after upgrading.
+- fasterdata-tuning.sh 1.3.17: `--diff-state` compares everything that is
+  saved, not only sysctls, MTU and `txqueuelen`.
+- fasterdata-tuning.sh 1.3.17: **changed behaviour**: apply sets `fq` on each
+  queue of a multi-queue NIC (`mq` with `fq`). Before, it replaced the queues
+  with a single `fq`, whose lock and packet limit all queues share.
+- fasterdata-tuning.sh 1.3.17: the audit no longer reports SMT as on when no
+  core runs two threads. New field `smt_active` in `--json`.
+
 ## [Unreleased] - 2026-12-23 (fasterdata-tuning: tbf rate cap)
 
 - fasterdata-tuning.sh 1.3.16: the `tbf` cap was 8 times too high, because `tc`

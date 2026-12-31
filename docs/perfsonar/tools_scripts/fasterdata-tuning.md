@@ -119,10 +119,10 @@ sudo /usr/local/bin/fasterdata-tuning.sh --mode apply --target dtn --apply-packe
 Notes
 -----
 - IOMMU: The script checks whether `iommu=pt` plus vendor-specific flags (`intel_iommu=on` or `amd_iommu=on`) are present. When you run with `--apply-iommu` and `--mode apply`, the script will optionally back up `/etc/default/grub`, append the appropriate IOMMU flags (or use values provided via `--iommu-args`) and regenerate GRUB (using `grubby` or `grub2-mkconfig` where available). Use `--dry-run` to preview the GRUB changes. You may also set `--iommu-args "intel_iommu=on iommu=pt"` to provide custom boot args.
-- SMT: The script detects SMT status and suggests commands to toggle runtime SMT; persistence requires GRUB edits (kernel cmdline). It does not toggle SMT by default.
+- SMT: If `smt/control` says `on` but no core runs two threads, the audit says so; SMT is then probably disabled in the BIOS. The script detects SMT status and suggests commands to toggle runtime SMT; persistence requires GRUB edits (kernel cmdline). It does not toggle SMT by default.
 - Apply mode writes to `/etc/sysctl.d/90-fasterdata.conf` and creates `/etc/systemd/system/ethtool-persist.service` when necessary.
 - BBR: if `tcp_bbr` is only available as an unloaded module, apply mode loads it and writes `/etc/modules-load.d/bbr.conf`.
-- Bonds and VLANs: the audit checks packet pacing on the physical NICs below them. A multi-queue NIC is shown as `mq(fq)` when all its queues use `fq`, which counts as paced. `fq_codel` does not pace packets. BBR flows are still paced without `fq`, because TCP does it itself; the audit then only recommends `fq`.
+- Bonds and VLANs: the audit checks packet pacing on the physical NICs below them. Apply mode sets `fq` on each queue of a multi-queue NIC (`mq` with `fq`), so that the queues do not share one lock and one packet limit. A multi-queue NIC is shown as `mq(fq)` when all its queues use `fq`, which counts as paced. `fq_codel` does not pace packets. BBR flows are still paced without `fq`, because TCP does it itself; the audit then only recommends `fq`.
 - **Packet Pacing (DTN only):** For Data Transfer Node targets, the script can apply token bucket filter (tbf) qdisc to pace outgoing traffic. This is recommended when a DTN node handles multiple simultaneous transfers where the effective transfer rate is limited by the minimum of: source read rate, network bandwidth, and destination write rate. See the `--apply-packet-pacing` and `--packet-pacing-rate` flags below. For detailed information on why packet pacing is important and how it works, see the separate [Packet Pacing guide](../packet-pacing.md).
 
 Optional apply flags (use with `--mode apply`):
@@ -159,7 +159,7 @@ By default, `--mode apply` changes everything it recommends. To find out which c
 | `buffers` | `rmem_max`, `wmem_max`, `rmem_default`, `wmem_default`, `tcp_rmem`, `tcp_wmem` |
 | `queues` | `netdev_max_backlog`, `txqueuelen` |
 | `nic` | Offloads; ring buffers with `--apply-rings`; MTU with `--apply-jumbo` |
-| `pacing` | `default_qdisc` and the qdisc of each interface: `fq`, or `tbf` with `--apply-packet-pacing --use-tbf-cap` |
+| `pacing` | `default_qdisc` and the qdisc of each interface: `fq` (on each queue of a multi-queue NIC), or `tbf` with `--apply-packet-pacing --use-tbf-cap` |
 | `cc` | Congestion control (BBR, or the one given with `--apply-tcp-cc`), MTU probing, window scaling, timestamps, SACK |
 | `host` | `tuned` profile and CPU governor |
 | `boot` | Only what `--apply-iommu` and `--apply-smt` ask for |
@@ -218,8 +218,8 @@ When testing performance with different tuning configurations, you need to:
 
 The save/restore functionality captures all settings that `--mode apply` modifies, including:
 
-- Sysctl parameters (TCP buffers, congestion control, etc.)
-- Per-interface settings (txqueuelen, MTU, ring buffers, offload features, qdisc)
+- Sysctl parameters (TCP buffers, congestion control and the allowed algorithms, etc.)
+- Per-interface settings (txqueuelen, MTU, ring buffers, each offload, qdiscs with their options)
 - Configuration files (`/etc/sysctl.d/90-fasterdata.conf`, `/etc/systemd/system/ethtool-persist.service`, `/etc/modules-load.d/bbr.conf`) and whether `tcp_bbr` is loaded
 - CPU governor settings
 - Tuned profile
@@ -279,7 +279,7 @@ File: 20251210-150000-tuned-measurement.json
 
 ### Compare Current vs Saved State
 
-Show differences between current configuration and a saved state:
+Show differences between current configuration and a saved state. Everything in the state file is compared:
 
 ```bash
 # Compare using label
@@ -313,6 +313,18 @@ The restore process:
    - CPU governor
    - Tuned profile
 5. Reports success/failure for each component
+6. Compares the host with the saved state and lists every setting that still differs
+
+The exit status is 0 if everything matches and 2 if something still differs (or could not be compared), so a test script can stop there. For example, a NIC may refuse a value:
+
+```
+[WARN] State restored, but these settings differ from the saved state:
+  ens1f0np0 mtu: 9000 (saved: 9216)
+```
+
+A `tcp_bbr` module that is still in use stays loaded until the next reboot. This is not counted as a difference; `bbr` is removed from the allowed algorithms if it was not there before.
+
+State files from before v1.3.17 do not have qdisc options, single offloads or the allowed algorithms, so these are neither restored nor compared. Save a new state after upgrading.
 
 ### Delete Saved State
 

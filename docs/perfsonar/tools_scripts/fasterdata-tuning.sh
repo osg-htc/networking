@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fasterdata-tuning.sh
 # --------------------
-# Version: 1.3.16
+# Version: 1.3.17
 # Author: Shawn McKee, University of Michigan
 # Acknowledgements: Supported by IRIS-HEP and OSG-LHC
 #
@@ -43,6 +43,10 @@
 #                --dry-run lists each setting it would change.
 # NEW in v1.3.16: Fix the tbf cap, which was 8 times too high: tc reads "mbps" as megabytes per second. Rates such as
 #                2000mbps or 2gbps now mean bits per second, as documented. No default cap if the speed is unknown.
+# NEW in v1.3.17: --restore-state also restores qdisc parameters, single offloads and the allowed TCP algorithms,
+#                then compares the host with the saved state: it lists what differs and exits with status 2.
+#                --diff-state compares everything that is saved. fq is set on each queue of a multi-queue NIC
+#                (mq with fq) instead of one fq for the whole NIC. The audit sees SMT without active siblings.
 #
 # Sources: https://fasterdata.es.net/host-tuning/ , /network-tuning/ , /DTN/
 #
@@ -156,7 +160,8 @@ Options:
 State Management Options:
   --save-state            Save current system state to a file
   --label LABEL           Label for saved state (optional, default: timestamp)
-  --restore-state FILE    Restore system state from saved file or label
+  --restore-state FILE    Restore system state from saved file or label, then compare
+                          (exit status 2 if settings still differ from the saved state)
   --list-states           List all saved states
   --diff-state FILE       Show differences between current and saved state
   --delete-state FILE     Delete a saved state file
@@ -524,6 +529,11 @@ print_json() {
   mem_gb=$((mem_kb / 1024 / 1024))
   cpu_count=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 0)
   smt=$(cat /sys/devices/system/cpu/smt/control 2>/dev/null || echo "unknown")
+  local smt_active=null
+  case "$(cat /sys/devices/system/cpu/smt/active 2>/dev/null)" in
+    0) smt_active=false;;
+    1) smt_active=true;;
+  esac
   ipv6=$(check_ipv6_config)
   local ipv6_json=false
   if [[ "$ipv6" -eq 1 ]]; then ipv6_json=true; fi
@@ -646,6 +656,7 @@ print_json() {
   printf "  \"memory_gib\": %s,\n" "$mem_gb"
   printf "  \"cpus\": %s,\n" "$cpu_count"
   printf "  \"smt\": %s,\n" "$(json_quote "$smt")"
+  printf "  \"smt_active\": %s,\n" "$smt_active"
   printf "  \"ipv6_present\": %s,\n" "$ipv6_json"
   printf "  \"tcp_cc_current\": %s,\n" "$(json_quote "$tcp_cc_current")"
   printf "  \"tcp_cc_available\": %s,\n" "$(json_quote "$tcp_cc_available")"
@@ -1049,7 +1060,16 @@ smt_fixed_reason() {
     notsupported) echo "SMT is disabled in firmware/BIOS, or the CPU has none";;
     forceoff) echo "SMT is disabled at boot (kernel option nosmt=force)";;
     notimplemented) echo "SMT control is not implemented by this kernel";;
+    inactive) echo "smt/control says on, but no sibling threads are active; probably disabled in firmware/BIOS";;
   esac
+}
+
+# SMT state: the value of smt/control, or "inactive" if that is "on" while no core runs two threads
+get_smt_status() {
+  local dir="/sys/devices/system/cpu/smt" control
+  control=$(cat "$dir/control" 2>/dev/null || echo "unknown")
+  if [[ "$control" == "on" && "$(cat "$dir/active" 2>/dev/null)" == "0" ]]; then control="inactive"; fi
+  echo "$control"
 }
 
 get_ifaces() {
@@ -1607,9 +1627,30 @@ iface_apply() {
   # qdisc fq
   if group_selected pacing; then
     if [[ $DRY_RUN -eq 1 ]]; then
-      log_info "Dry-run: would set qdisc fq on $iface (now $(get_iface_qdisc "$iface"))"
+      log_info "Dry-run: would set qdisc $(fq_layout "$iface") on $iface (now $(get_iface_qdisc "$iface"))"
     else
-      tc qdisc replace dev "$iface" root fq >/dev/null 2>&1 || true
+      set_iface_fq "$iface" || true
+    fi
+  fi
+}
+
+# How fq is set on an interface: on each queue of a multi-queue NIC, else on the interface
+fq_layout() {
+  local -a queues=("/sys/class/net/$1/queues"/tx-*)
+  if (( ${#queues[@]} > 1 )) && ! is_stacked_iface "$1"; then echo "mq(fq)"; else echo "fq"; fi
+}
+
+# Set fq on an interface. A new mq gives each queue the default qdisc, which is fq by now
+# (net.core.default_qdisc). The kernel leaves an mq as it is when asked to replace it with mq,
+# so set a single fq first. That also stays in place if mq fails.
+set_iface_fq() {
+  local iface="$1"
+  if [[ "$(get_iface_qdisc "$iface")" == "mq(fq)" ]]; then return 0; fi
+  tc qdisc replace dev "$iface" root fq >/dev/null 2>&1 || return 1
+  if [[ "$(fq_layout "$iface")" == "mq(fq)" ]]; then
+    tc qdisc replace dev "$iface" root mq >/dev/null 2>&1 || true
+    if ! qdisc_is_paced "$(get_iface_qdisc "$iface")"; then
+      tc qdisc replace dev "$iface" root fq >/dev/null 2>&1 || return 1
     fi
   fi
 }
@@ -1687,12 +1728,12 @@ iface_apply_packet_pacing() {
   fi
 
   if [[ $DRY_RUN -eq 1 ]]; then
-    log_info "Dry-run: would apply packet pacing to $iface with fq (skipped)"
+    log_info "Dry-run: would apply packet pacing to $iface with $(fq_layout "$iface") (skipped)"
     return
   fi
   log_info "Applying TCP pacing to $iface via fq qdisc"
-  if tc qdisc replace dev "$iface" root fq >/dev/null 2>&1; then
-    log_info "Packet pacing enabled on $iface with fq qdisc"
+  if set_iface_fq "$iface"; then
+    log_info "Packet pacing enabled on $iface with $(get_iface_qdisc "$iface")"
   else
     log_warn "Failed to apply fq qdisc to $iface for packet pacing"
   fi
@@ -1773,7 +1814,11 @@ create_ethtool_persist_service() {
     if [[ -n "$tbf_cap" ]]; then
       exec_cmds+=("ExecStart=/sbin/tc qdisc replace dev $iface root tbf $tbf_cap")
     else
+      # As in set_iface_fq. "-": if mq fails, the single fq stays and the other commands still run.
       exec_cmds+=("ExecStart=/sbin/tc qdisc replace dev $iface root fq")
+      if [[ "$(fq_layout "$iface")" == "mq(fq)" ]]; then
+        exec_cmds+=("ExecStart=-/sbin/tc qdisc replace dev $iface root mq")
+      fi
     fi
   done
   
@@ -2381,6 +2426,7 @@ capture_sysctl_state() {
     "net.ipv4.tcp_wmem"
     "net.core.netdev_max_backlog"
     "net.ipv4.tcp_congestion_control"
+    "net.ipv4.tcp_allowed_congestion_control"
     "net.ipv4.tcp_mtu_probing"
     "net.core.default_qdisc"
   )
@@ -2519,6 +2565,30 @@ restore_smt_state() {
   fi
 }
 
+# All qdiscs of an interface, one per line, without handles: "root mq", "1 fq_codel limit 10240p ..."
+get_qdiscs() {
+  tc qdisc show dev "$1" 2>/dev/null | awk '
+    $1 != "qdisc" || $2 == "clsact" || $2 == "ingress" {next}
+    {
+      if ($4 == "root") {id = "root"; i = 5}
+      else if ($4 == "parent") {id = $5; sub(/.*:/, "", id); i = 6}
+      else next
+      if ($i == "refcnt") i += 2
+      line = id " " $2
+      for (; i <= NF; i++) line = line " " $i
+      print line
+    }' | LC_ALL=C sort || true
+}
+
+# Offloads that can be changed, one "name on|off" per line. Groups such as tcp-segmentation-offload
+# are left out: setting a group also switches on members that were off.
+get_offloads() {
+  ethtool -k "$1" 2>/dev/null | awk '
+    /\[fixed\]/ || !/: (on|off)/ {next}
+    /^(tx-checksumming|scatter-gather|tcp-segmentation-offload):/ {next}
+    {sub(/:$/, "", $1); print $1, $2}' || true
+}
+
 # Value that follows a word in 'tc qdisc show' output, e.g. "rate" -> "20Gbit"
 qdisc_param() {
   awk -v key="$2" '{for (i=1; i<NF; i++) if ($i == key) {print $(i+1); exit}}' <<<"$1"
@@ -2531,7 +2601,13 @@ restore_iface_qdisc() {
   local kind="${saved%% *}"
   local -a args=("$kind")
   case "$kind" in
-    fq|fq_codel|pfifo_fast|mq|noqueue) ;;
+    fq|fq_codel|pfifo_fast|noqueue) ;;
+    mq)
+      # The kernel leaves an mq as it is when asked to replace it with mq, so remove it first
+      if [[ "$(get_iface_qdisc "$iface")" == mq* ]]; then
+        tc qdisc replace dev "$iface" root pfifo_fast >/dev/null 2>&1 || true
+      fi
+      ;;
     tbf)
       args+=(rate "$(qdisc_param "$saved" rate)" burst "$(qdisc_param "$saved" burst)" latency "$(qdisc_param "$saved" lat)")
       ;;
@@ -2550,6 +2626,101 @@ restore_iface_qdisc() {
     echo "    ✓ qdisc: ${args[*]}"
   else
     log_warn "Failed to restore qdisc for $iface: ${args[*]}"
+  fi
+}
+
+# Options that turn a new fq or fq_codel qdisc ($1) into the saved one ($2); both as in get_qdiscs.
+# The kernel derives some defaults, such as the quantum, from the MTU at creation time.
+qdisc_change_args() {
+  awk -v cur="$1" -v saved="$2" 'BEGIN {
+    keys = " limit flow_limit buckets flows quantum initial_quantum target interval ce_threshold memory_limit drop_batch maxrate low_rate_threshold refill_delay timer_slack horizon "
+    n = split(cur, c); m = split(saved, s)
+    for (i = 3; i < n; i++) if (index(keys, " " c[i] " ")) have[c[i]] = c[i+1]
+    for (i = 3; i < m; i++) {
+      if (index(keys, " " s[i] " ") && have[s[i]] != s[i+1]) {
+        v = s[i+1]
+        if (v ~ /^[0-9]+[pb]$/) sub(/[pb]$/, "", v)
+        printf "%s %s ", s[i], v
+      }
+    }
+    if (s[2] == "fq_codel") {
+      if (saved ~ / ecn( |$)/ && cur !~ / ecn( |$)/) printf "ecn"
+      if (saved !~ / ecn( |$)/ && cur ~ / ecn( |$)/) printf "noecn"
+    }
+  }'
+}
+
+# Restore the qdiscs of an interface with their options. $2 = saved get_qdiscs output, $3 = saved root line
+restore_iface_qdiscs() {
+  local iface="$1" saved="$2" current line id kind have handle
+  local -a args at
+  current=$(get_qdiscs "$iface")
+  if [[ -n "$saved" && "$current" == "$saved" ]]; then
+    echo "    ✓ qdisc: unchanged"
+    return 0
+  fi
+  restore_iface_qdisc "$iface" "$3"
+  current=$(get_qdiscs "$iface")
+  handle=$(tc qdisc show dev "$iface" 2>/dev/null | awk '$4 == "root" {print $3; exit}' || true)
+  while IFS= read -r line; do
+    read -r id kind _ <<<"$line" || true
+    [[ "$kind" == "fq" || "$kind" == "fq_codel" || "$kind" == "pfifo_fast" ]] || continue
+    have=$(awk -v id="$id" '$1 == id {print; exit}' <<<"$current")
+    [[ "$have" != "$line" ]] || continue
+    if [[ "$id" == "root" ]]; then
+      at=(root)
+    elif [[ "$saved" == *"root mq"* ]]; then
+      at=(parent "$handle$id")
+    else
+      continue
+    fi
+    if [[ "$have " != "$id $kind "* ]]; then
+      # Another kind: create it first, so that only the options that differ from its defaults are set
+      tc qdisc replace dev "$iface" "${at[@]}" "$kind" >/dev/null 2>&1 || continue
+      have=$(get_qdiscs "$iface" | awk -v id="$id" '$1 == id {print; exit}')
+      [[ "$have" != "$line" ]] || continue
+    fi
+    args=()
+    if [[ "$kind" != "pfifo_fast" ]]; then
+      read -r -a args <<<"$(qdisc_change_args "$have" "$line")" || true
+    fi
+    if ! tc qdisc replace dev "$iface" "${at[@]}" "$kind" "${args[@]}" >/dev/null 2>&1; then
+      # Some options, such as flows, can only be given when the qdisc is created
+      tc qdisc replace dev "$iface" "${at[@]}" pfifo_fast >/dev/null 2>&1 || true
+      tc qdisc replace dev "$iface" "${at[@]}" "$kind" "${args[@]}" >/dev/null 2>&1 || true
+    fi
+  done <<<"$saved"
+}
+
+# Restore the main features from an older state file. Set only what differs: switching a group such as
+# tcp-segmentation-offload on also switches on members that were off.
+restore_iface_features() {
+  local iface="$1" name value now
+  while read -r name value; do
+    [[ -n "$name" ]] || continue
+    now=$(ethtool -k "$iface" 2>/dev/null | awk -v name="$name:" '$1 == name {print $2; exit}' || true)
+    if [[ "$now" != "$value" ]]; then ethtool -K "$iface" "$name" "$value" >/dev/null 2>&1 || true; fi
+  done <<<"$2"
+  echo "    ✓ Ethtool features restored (best effort)"
+}
+
+# Restore single offloads. $2 = saved get_offloads output
+restore_iface_offloads() {
+  local iface="$1" name value
+  local -a args=()
+  local -A have=()
+  while read -r name value; do
+    if [[ -n "$name" ]]; then have[$name]="$value"; fi
+  done <<<"$(get_offloads "$iface")"
+  while read -r name value; do
+    if [[ -n "$name" && -n "${have[$name]-}" && "${have[$name]}" != "$value" ]]; then args+=("$name" "$value"); fi
+  done <<<"$2"
+  if (( ${#args[@]} == 0 )); then
+    echo "    ✓ Offloads: unchanged"
+  elif ethtool -K "$iface" "${args[@]}" >/dev/null 2>&1; then
+    echo "    ✓ Offloads: ${args[*]}"
+  else
+    log_warn "Failed to restore offloads for $iface: ${args[*]}"
   fi
 }
 
@@ -2587,6 +2758,7 @@ capture_interface_state() {
   json+="\"txqueuelen\":$txqlen,"
   json+="\"speed\":$speed,"
   json+="\"qdisc\":$(json_quote "$qdisc_full"),"
+  json+="\"qdiscs\":$(json_quote "$(get_qdiscs "$iface")"),"
   
   # Ethtool features
   if command -v ethtool >/dev/null 2>&1; then
@@ -2603,6 +2775,8 @@ capture_interface_state() {
       feat_first=0
     done <<< "$features"
     json+="},"
+    
+    json+="\"offloads\":$(json_quote "$(get_offloads "$iface")"),"
     
     # Ring buffers
     local ring_info
@@ -2912,6 +3086,109 @@ do_delete_state() {
   fi
 }
 
+# Settings that differ from a saved state, one per line (empty if none). Settings that an older state
+# file does not have are skipped, and so is a loaded tcp_bbr module: it stays loaded while in use.
+state_differences() {
+  local iface first=1 current
+  current="{\"sysctl\":$(capture_sysctl_state),\"interfaces\":{"
+  for iface in $(get_ifaces); do
+    if [[ $first -eq 0 ]]; then current+=","; fi
+    current+="\"$iface\":$(capture_interface_state "$iface")"
+    first=0
+  done
+  current+="},\"cpu\":$(capture_cpu_state),\"tuned\":$(capture_tuned_state)}"
+  python3 -c '
+import base64, json, sys
+
+def short(value):
+    value = " ".join(str(value).split())
+    return value if len(value) <= 60 else value[:57] + "..."
+
+def report(name, now, was):
+    if " ".join(str(now).split()) != " ".join(str(was).split()):
+        print(f"  {name}: {short(now)} (saved: {short(was)})")
+
+def pairs(text):
+    return dict(line.split(" ", 1) for line in text.splitlines() if " " in line)
+
+def report_words(name, now, was):
+    """Report only the options that differ, e.g. quantum 9014 instead of the whole line"""
+    a, b = now.split(), was.split()
+    if a[:1] != b[:1] or len(a) != len(b):
+        report(name, now, was)
+        return
+    for i, (x, y) in enumerate(zip(a, b)):
+        if a[0] == "tbf" and a[i - 1] == "burst" and x[:-1].isdigit() and y[:-1].isdigit():
+            # The kernel rounds the burst
+            if abs(int(x[:-1]) - int(y[:-1])) <= int(y[:-1]) / 1000:
+                continue
+        if x != y:
+            report(f"{name} {a[0]} {a[i - 1]}", x, y)
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+    saved = json.loads(f.read().replace("\t", "\\t").replace("\r", "\\r"))
+now = json.load(sys.stdin)
+
+for key, was in saved.get("sysctl", {}).items():
+    report(key, now["sysctl"].get(key, "(unset)"), was)
+
+for section in ("sysctl_file", "bbr_module", "ethtool_service"):
+    was = saved.get(section)
+    if not was or not was.get("path"):
+        continue
+    try:
+        with open(was["path"], "rb") as f:
+            content = f.read()
+    except OSError:
+        content = None
+    old = base64.b64decode(was.get("content_base64") or "") if was.get("exists") else None
+    if content != old:
+        state = "missing" if content is None else "present" if old is None else "different content"
+        print("  {}: {} (saved: {})".format(was["path"], state, "missing" if old is None else "present"))
+
+for name, was in saved.get("interfaces", {}).items():
+    cur = now["interfaces"].get(name)
+    if cur is None:
+        print(f"  {name}: not checked (not among the current interfaces)")
+        continue
+    for key in ("mtu", "txqueuelen"):
+        if was.get(key):
+            report(f"{name} {key}", cur.get(key), was[key])
+    for key in ("rx", "tx"):
+        if was.get("ring_buffers", {}).get(key):
+            report(f"{name} ring {key}", cur.get("ring_buffers", {}).get(key), was["ring_buffers"][key])
+    if "offloads" in was:
+        a, b = pairs(cur.get("offloads", "")), pairs(was["offloads"])
+    else:
+        a, b = cur.get("ethtool_features", {}), was.get("ethtool_features", {})
+    for key in b:
+        if key:
+            report(f"{name} {key}", a.get(key, "(not adjustable)"), b[key])
+    if "qdiscs" in was:
+        a, b = pairs(cur["qdiscs"]), pairs(was["qdiscs"])
+        if a.get("root", "").split()[:1] != b.get("root", "").split()[:1]:
+            report(f"{name} qdisc", a.get("root", "none"), b.get("root", "none"))
+        else:
+            for key in sorted(set(a) | set(b)):
+                where = "qdisc" if key == "root" else f"queue {key}"
+                report_words(f"{name} {where}", a.get(key, "none"), b.get(key, "none"))
+
+was, cur = saved.get("cpu", {}), now["cpu"]
+if was.get("smt", {}).get("supported"):
+    report("SMT", cur["smt"]["control"], was["smt"]["control"])
+for cpu, governor in was.get("governors", {}).items():
+    report(f"{cpu} governor", cur["governors"].get(cpu, "(offline)"), governor)
+if saved.get("tuned", {}).get("active_profile", "unknown") != "unknown":
+    report("tuned profile", now["tuned"]["active_profile"], saved["tuned"]["active_profile"])
+' "$1" <<<"$current"
+}
+
+# Say so if a state file is too old to have all settings
+note_old_state() {
+  grep -q '"qdiscs"' "$1" ||
+    log_info "State saved before v1.3.17: qdisc options, single offloads and allowed TCP algorithms not checked"
+}
+
 do_diff_state() {
   # Show differences between current and saved state
   local state_file
@@ -2930,94 +3207,16 @@ do_diff_state() {
   
   log_info "Comparing current state with $state_file"
   
-  # Load saved state as a single-line JSON string to avoid shell quoting issues
-  local saved_state
-  saved_state=$(python3 - "$state_file" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-with open(path, 'r', encoding='utf-8', errors='replace') as f:
-    content = f.read()
-    # Sanitize legacy files: escape raw control characters (tabs, carriage returns)
-    content = content.replace('\t', '\\t').replace('\r', '\\r')
-    print(json.dumps(json.loads(content)))
-PY
-  )
-  
+  local differences
+  if ! differences=$(state_differences "$state_file"); then
+    echo "ERROR: Cannot compare with $state_file" >&2
+    return 1
+  fi
   echo ""
   echo "Differences between current state and saved state:"
   echo "==================================================="
-  echo ""
-  
-  # Compare sysctl values
-  echo "Sysctl Parameters:"
-  echo "------------------"
-  local keys=(
-    "net.core.rmem_max"
-    "net.core.wmem_max"
-    "net.core.rmem_default"
-    "net.core.wmem_default"
-    "net.ipv4.tcp_rmem"
-    "net.ipv4.tcp_wmem"
-    "net.core.netdev_max_backlog"
-    "net.ipv4.tcp_congestion_control"
-    "net.ipv4.tcp_mtu_probing"
-    "net.core.default_qdisc"
-  )
-  
-  for key in "${keys[@]}"; do
-    local current saved
-    current=$(sysctl -n "$key" 2>/dev/null || echo "")
-    saved=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('sysctl',{}).get('$key',''))" 2>/dev/null || echo "")
-    
-    if [[ "$current" != "$saved" ]]; then
-      echo "  $key:"
-      echo "    Current: $current"
-      echo "    Saved:   $saved"
-    fi
-  done
-  
-  echo ""
-  echo "Interface Settings:"
-  echo "-------------------"
-  
-  local ifs
-  ifs=$(get_ifaces)
-  for iface in $ifs; do
-    local has_diff=0
-    local diff_output=""
-    
-    # Check MTU
-    local current_mtu saved_mtu
-    current_mtu=$(get_nic_mtu "$iface")
-    saved_mtu=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('interfaces',{}).get('$iface',{}).get('mtu',0))" 2>/dev/null || echo "0")
-    
-    if [[ "$current_mtu" != "$saved_mtu" ]] && [[ "$saved_mtu" != "0" ]]; then
-      diff_output+="    MTU: $current_mtu (saved: $saved_mtu)\n"
-      has_diff=1
-    fi
-    
-    # Check txqueuelen
-    local current_txq saved_txq
-    if [[ -f /sys/class/net/$iface/tx_queue_len ]]; then
-      current_txq=$(cat "/sys/class/net/$iface/tx_queue_len" 2>/dev/null || echo "0")
-    else
-      current_txq="0"
-    fi
-    saved_txq=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('interfaces',{}).get('$iface',{}).get('txqueuelen',0))" 2>/dev/null || echo "0")
-    
-    if [[ "$current_txq" != "$saved_txq" ]] && [[ "$saved_txq" != "0" ]]; then
-      diff_output+="    txqueuelen: $current_txq (saved: $saved_txq)\n"
-      has_diff=1
-    fi
-    
-    if [[ $has_diff -eq 1 ]]; then
-      echo "  $iface:"
-      echo -e "$diff_output"
-    fi
-  done
-  
+  echo "${differences:-  none}"
+  note_old_state "$state_file"
   echo ""
   echo "Use --restore-state to restore the saved configuration"
   echo ""
@@ -3093,6 +3292,26 @@ PY
   echo ""
   log_info "Beginning state restoration..."
   
+  # Restore the tuned profile first: switching profiles also changes sysctls and CPU governors
+  echo ""
+  log_info "Restoring tuned profile..."
+  if command -v tuned-adm >/dev/null 2>&1; then
+    local saved_profile
+    saved_profile=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('tuned',{}).get('active_profile',''))" 2>/dev/null || echo "")
+    
+    if [[ -n "$saved_profile" ]] && [[ "$saved_profile" != "unknown" ]] && [[ "$saved_profile" != "null" ]]; then
+      if tuned-adm profile "$saved_profile" >/dev/null 2>&1; then
+        echo "  ✓ Tuned profile: $saved_profile"
+      else
+        log_warn "Failed to restore tuned profile: $saved_profile"
+      fi
+    else
+      echo "  ✓ No tuned profile in saved state"
+    fi
+  else
+    echo "  ✓ tuned-adm not available"
+  fi
+  
   # Restore sysctl values
   echo ""
   log_info "Restoring sysctl parameters..."
@@ -3105,6 +3324,7 @@ PY
     "net.ipv4.tcp_wmem"
     "net.core.netdev_max_backlog"
     "net.ipv4.tcp_congestion_control"
+    "net.ipv4.tcp_allowed_congestion_control"
     "net.ipv4.tcp_mtu_probing"
     "net.core.default_qdisc"
   )
@@ -3200,17 +3420,15 @@ PY
     
     # Restore ethtool features (best effort)
     if command -v ethtool >/dev/null 2>&1; then
-      # Try to restore common features
-      local features=("rx-checksumming" "tx-checksumming" "scatter-gather" "tcp-segmentation-offload" "generic-segmentation-offload" "generic-receive-offload" "large-receive-offload")
-      for feat in "${features[@]}"; do
-        local saved_val
-        saved_val=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('interfaces',{}).get('$iface',{}).get('ethtool_features',{}).get('$feat',''))" 2>/dev/null || echo "")
-        
-        if [[ "$saved_val" == "on" ]] || [[ "$saved_val" == "off" ]]; then
-          ethtool -K "$iface" "$feat" "$saved_val" >/dev/null 2>&1 || true
-        fi
-      done
-      echo "    ✓ Ethtool features restored (best effort)"
+      local saved_offloads
+      saved_offloads=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('interfaces',{}).get('$iface',{}).get('offloads',''))" 2>/dev/null || echo "")
+      if [[ -z "$saved_offloads" ]]; then
+        # State files from before v1.3.17 have only the main features
+        saved_offloads=$(python3 -c "import json,sys; [print(k, v) for k, v in json.loads(r'''$saved_state''').get('interfaces',{}).get('$iface',{}).get('ethtool_features',{}).items() if v in ('on', 'off')]" 2>/dev/null || echo "")
+        restore_iface_features "$iface" "$saved_offloads"
+      else
+        restore_iface_offloads "$iface" "$saved_offloads"
+      fi
     fi
     
     # Restore ring buffers (state files from before v1.3.13 have 0 here)
@@ -3222,9 +3440,10 @@ PY
     fi
 
     # Restore qdisc
-    local saved_qdisc
+    local saved_qdisc saved_qdiscs
     saved_qdisc=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('interfaces',{}).get('$iface',{}).get('qdisc',''))" 2>/dev/null || echo "")
-    restore_iface_qdisc "$iface" "$saved_qdisc"
+    saved_qdiscs=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('interfaces',{}).get('$iface',{}).get('qdiscs',''))" 2>/dev/null || echo "")
+    restore_iface_qdiscs "$iface" "$saved_qdiscs" "$saved_qdisc"
   done
   
   # Restore ethtool-persist service
@@ -3302,39 +3521,21 @@ PY
     echo "  ✓ CPU governor not supported on this system"
   fi
   
-  # Restore tuned profile
   echo ""
-  log_info "Restoring tuned profile..."
-  if command -v tuned-adm >/dev/null 2>&1; then
-    local saved_profile
-    saved_profile=$(python3 -c "import json,sys; print(json.loads(r'''$saved_state''').get('tuned',{}).get('active_profile',''))" 2>/dev/null || echo "")
-    
-    if [[ -n "$saved_profile" ]] && [[ "$saved_profile" != "unknown" ]] && [[ "$saved_profile" != "null" ]]; then
-      if tuned-adm profile "$saved_profile" >/dev/null 2>&1; then
-        echo "  ✓ Tuned profile: $saved_profile"
-      else
-        log_warn "Failed to restore tuned profile: $saved_profile"
-      fi
-    else
-      echo "  ✓ No tuned profile in saved state"
-    fi
-  else
-    echo "  ✓ tuned-adm not available"
+  log_info "Comparing the host with the saved state..."
+  note_old_state "$state_file"
+  local differences
+  if ! differences=$(state_differences "$state_file"); then
+    log_warn "State restored, but it could not be compared with the saved state"
+    return 2
   fi
-  
-  echo ""
+  if [[ -n "$differences" ]]; then
+    log_warn "State restored, but these settings differ from the saved state:"
+    echo "$differences"
+    return 2
+  fi
+  echo "  ✓ All saved settings match"
   log_info "State restoration complete!"
-  echo ""
-  echo "Summary:"
-  echo "  - Sysctl parameters restored"
-  echo "  - Interface settings restored"
-  echo "  - Configuration files restored"
-  echo "  - SMT and CPU governor restored"
-  echo "  - Tuned profile restored"
-  echo ""
-  echo "Note: Some settings may require a reboot to take full effect."
-  echo "Run with --mode audit to verify the restored state."
-  echo ""
   return 0
 }
 
@@ -3409,7 +3610,7 @@ print_host_info() {
   
   # Check SMT status
   if [[ -r /sys/devices/system/cpu/smt/control ]]; then
-    smt_status_raw=$(cat /sys/devices/system/cpu/smt/control)
+    smt_status_raw=$(get_smt_status)
     local recommended_smt
     if [[ "$TARGET_TYPE" == "dtn" ]]; then
       recommended_smt="on"
@@ -3486,7 +3687,7 @@ check_smt() {
     return
   fi
   local smt_status
-  smt_status=$(cat /sys/devices/system/cpu/smt/control)
+  smt_status=$(get_smt_status)
   log_detail "SMT status: $smt_status"
   
   local recommended_smt
@@ -3503,7 +3704,7 @@ check_smt() {
     if [[ "$recommended_smt" == "on" ]]; then
       log_warn "$smt_reason (recommendation: on for $TARGET_TYPE hosts)"
       case "$smt_status" in
-        notsupported) echo "SMT control: if the CPU supports SMT/Hyper-Threading, enable it in the BIOS setup";;
+        notsupported|inactive) echo "SMT control: if the CPU supports SMT/Hyper-Threading, enable it in the BIOS setup";;
         forceoff) echo "SMT control: to enable, remove nosmt=force from the kernel command line and reboot";;
       esac
     fi

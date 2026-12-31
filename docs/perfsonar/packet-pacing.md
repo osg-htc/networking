@@ -48,7 +48,7 @@ sudo tc qdisc replace dev eth0 root tbf rate 2000mbit burst 250000 latency 100ms
  - `fq` is shown in green (preferred)
  - `tbf` is shown in cyan (acceptable when an interface cap is intentional)
 ## Verification
-- Show qdisc: `tc qdisc show dev <if>` should report `fq ...` or `tbf ...` at root.
+- Show qdisc: `tc qdisc show dev <if>` should report `fq ...` or `tbf ...` at root, or `mq` at root with `fq` on every queue.
 - Check sysctl: `sysctl -n net.core.default_qdisc` should be `fq` under `network-throughput` tuned profile.
 - Application-level: Tools like `iperf3` may set `SO_MAX_PACING_RATE`; otherwise kernel TCP pacing applies with `fq`.
 
@@ -385,7 +385,10 @@ perfSONAR's pscheduler also supports pacing. Check your perfSONAR configuration 
 
 ### Issue: Pacing Not Applied
 
-**Symptom**: `tc qdisc show` shows `qdisc mq` instead of `qdisc fq`
+**Symptom**: `tc qdisc show` shows `qdisc mq` with `fq_codel` (or another qdisc) on the queues
+
+`qdisc mq` with `qdisc fq` on every queue is correct on a multi-queue NIC: each queue paces its own flows. The tuning
+script sets it this way since v1.3.17; earlier versions set a single `fq` for the whole NIC.
 
 **Solution**: Ensure `/etc/sysctl.conf` contains:
 
