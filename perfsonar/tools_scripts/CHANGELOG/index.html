@@ -74,7 +74,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#unreleased-2026-12-31-fasterdata-tuning-complete-and-checked-restore" class="md-skip">
+        <a href="#unreleased-2027-01-01-fasterdata-tuning-fq-layout-and-drops" class="md-skip">
           Skip to content
         </a>
       
@@ -2356,6 +2356,20 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+<h2 id="unreleased-2027-01-01-fasterdata-tuning-fq-layout-and-drops">[Unreleased] - 2027-01-01 (fasterdata-tuning: fq layout and drops)<a class="headerlink" href="#unreleased-2027-01-01-fasterdata-tuning-fq-layout-and-drops" title="Permanent link">&para;</a></h2>
+<ul>
+<li>fasterdata-tuning.sh 1.3.18: apply warns if <code>fq</code> cannot be set on each queue
+  and the NIC keeps a single <code>fq</code> (found by NET2). Before, it reported success,
+  so a test could run with another layout than intended. It also warns if <code>fq</code>
+  cannot be set at all.</li>
+<li>fasterdata-tuning.sh 1.3.18: the audit reports a single <code>fq</code> on a multi-queue
+  NIC. Hosts tuned with a version before 1.3.17 have this until the next apply.</li>
+<li>fasterdata-tuning.sh 1.3.18: the audit reports qdisc drops above 0.001% of the
+  packets, and how many exceeded the per-flow limit of <code>fq</code>. New fields per
+  interface in <code>--json</code>: <code>qdisc_sent_packets</code>, <code>qdisc_drops</code> and
+  <code>fq_flow_limit_drops</code>.</li>
+<li>packet-pacing.md: how to recognise <code>fq</code> drops and test a higher <code>flow_limit</code>.</li>
+</ul>
 <h2 id="unreleased-2026-12-31-fasterdata-tuning-complete-and-checked-restore">[Unreleased] - 2026-12-31 (fasterdata-tuning: complete and checked restore)<a class="headerlink" href="#unreleased-2026-12-31-fasterdata-tuning-complete-and-checked-restore" title="Permanent link">&para;</a></h2>
 <ul>
 <li>fasterdata-tuning.sh 1.3.17: <code>--restore-state</code> compares the host with the

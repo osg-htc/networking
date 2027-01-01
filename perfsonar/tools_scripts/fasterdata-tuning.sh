@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fasterdata-tuning.sh
 # --------------------
-# Version: 1.3.17
+# Version: 1.3.18
 # Author: Shawn McKee, University of Michigan
 # Acknowledgements: Supported by IRIS-HEP and OSG-LHC
 #
@@ -47,6 +47,8 @@
 #                then compares the host with the saved state: it lists what differs and exits with status 2.
 #                --diff-state compares everything that is saved. fq is set on each queue of a multi-queue NIC
 #                (mq with fq) instead of one fq for the whole NIC. The audit sees SMT without active siblings.
+# NEW in v1.3.18: Apply warns if fq cannot be set on each queue and a single fq is left. The audit reports that
+#                layout, and qdisc drops if they are more than 0.001% of the packets. Both are in --json.
 #
 # Sources: https://fasterdata.es.net/host-tuning/ , /network-tuning/ , /DTN/
 #
@@ -586,7 +588,8 @@ print_json() {
   local first_if=1
   for iface in "${ifs[@]}"; do
     # Gather data similar to iface_audit
-    local state txqlen if_speed desired_txqlen qdisc driver offload_issue current_mtu max_mtu rings_note
+    local state txqlen if_speed desired_txqlen qdisc driver offload_issue current_mtu max_mtu rings_note layout_note drops_note
+    local -a counters=()
     state=$(get_iface_state "$iface")
     txqlen=$(cat "/sys/class/net/$iface/tx_queue_len" 2>/dev/null || echo "?" )
     if_speed=$(get_iface_speed "$iface")
@@ -604,6 +607,9 @@ print_json() {
       offload_issue="missing ethtool"
     fi
     rings_note=$(ring_note "$iface")
+    layout_note=$(fq_layout_note "$iface" "$qdisc")
+    read -r -a counters <<<"$(get_qdisc_counters "$iface")" || true
+    drops_note=$(qdisc_drops_note "${counters[@]}")
     current_mtu=$(get_nic_mtu "$iface")
     max_mtu=$(get_nic_max_mtu "$iface")
     # compute issues array
@@ -612,9 +618,11 @@ print_json() {
     if ! is_stacked_iface "$iface" && ! qdisc_is_paced "$qdisc"; then issues_arr+=("qdisc=${qdisc:-unknown}"); fi
     if [[ "$offload_issue" != "ok" ]]; then issues_arr+=("$offload_issue"); fi
     if [[ -n "$rings_note" ]]; then issues_arr+=("$rings_note"); fi
+    if [[ -n "$layout_note" ]]; then issues_arr+=("$layout_note"); fi
+    if [[ -n "$drops_note" ]]; then issues_arr+=("$drops_note"); fi
     # JSON entry for this iface
     if (( first_if )); then first_if=0; else if_entries+=","; fi
-    if_entries+="{\"iface\":$(json_quote "$iface"),\"state\":$(json_quote "$state"),\"speed_mbps\":$(json_quote "$if_speed"),\"txqlen\":$(json_quote "$txqlen"),\"desired_txqlen\":$(json_quote "$desired_txqlen"),\"qdisc\":$(json_quote "$qdisc"),\"driver\":$(json_quote "$driver"),\"current_mtu\":$(json_quote "$current_mtu"),\"max_mtu\":$(json_quote "$max_mtu"),\"offload_issue\":$(json_quote "$offload_issue"),\"issues\":["
+    if_entries+="{\"iface\":$(json_quote "$iface"),\"state\":$(json_quote "$state"),\"speed_mbps\":$(json_quote "$if_speed"),\"txqlen\":$(json_quote "$txqlen"),\"desired_txqlen\":$(json_quote "$desired_txqlen"),\"qdisc\":$(json_quote "$qdisc"),\"qdisc_sent_packets\":$(json_quote "${counters[0]:-}"),\"qdisc_drops\":$(json_quote "${counters[1]:-}"),\"fq_flow_limit_drops\":$(json_quote "${counters[2]:-}"),\"driver\":$(json_quote "$driver"),\"current_mtu\":$(json_quote "$current_mtu"),\"max_mtu\":$(json_quote "$max_mtu"),\"offload_issue\":$(json_quote "$offload_issue"),\"issues\":["
     local first_j=1
     for j in "${issues_arr[@]}"; do
       if (( first_j )); then first_j=0; else if_entries+=','; fi
@@ -1032,6 +1040,34 @@ qdisc_is_paced() {
     fq|tbf|"mq(fq)"|"mqprio(fq)") return 0;;
     *) return 1;;
   esac
+}
+
+# Note if a multi-queue NIC has one fq for all its queues (empty otherwise). $2 = get_iface_qdisc value
+fq_layout_note() {
+  if [[ "${2%% *}" == "fq" && "$(fq_layout "$1")" == "mq(fq)" ]]; then
+    echo "single fq for all queues (rec mq(fq))"
+  fi
+}
+
+# Packets sent, dropped, and dropped by the per-flow limit of fq, since the qdiscs of an interface
+# were created. An mq root only adds up its queues, so it is not counted.
+get_qdisc_counters() {
+  tc -s qdisc show dev "$1" 2>/dev/null | awk '
+    $1 == "qdisc" {skip = ($2 ~ /^(mq|mqprio|clsact|ingress)$/); next}
+    skip {next}
+    $1 == "Sent" {sent += $4; for (i = 5; i < NF; i++) if ($i == "(dropped") drops += $(i + 1)}
+    {for (i = 1; i < NF; i++) if ($i == "flows_plimit") plimit += $(i + 1)}
+    END {printf "%.0f %.0f %.0f\n", sent, drops, plimit}' || true
+}
+
+# Note if an interface's qdiscs dropped more than 0.001% of the packets (empty otherwise).
+# $@ = get_qdisc_counters values
+qdisc_drops_note() {
+  awk -v sent="${1:-0}" -v drops="${2:-0}" -v plimit="${3:-0}" 'BEGIN {
+    if (drops == 0 || drops * 100000 <= sent + drops) exit
+    printf "qdisc drops=%.0f (%.3f%%", drops, 100 * drops / (sent + drops)
+    if (plimit > 0) printf ", %.0f by fq flow_limit", plimit
+    print ")"}'
 }
 
 # Value to compare with and to apply for a sysctl: the recommendation, except that a buffer
@@ -1493,6 +1529,11 @@ iface_audit() {
   if command -v ethtool >/dev/null 2>&1; then
     rings_note=$(ring_note "$iface")
   fi
+  local layout_note drops_note
+  local -a counters=()
+  layout_note=$(fq_layout_note "$iface" "$qdisc")
+  read -r -a counters <<<"$(get_qdisc_counters "$iface")" || true
+  drops_note=$(qdisc_drops_note "${counters[@]}")
 
   local short_line
   # Colorize txqlen: green if it meets/exceeds desired txqlen, yellow otherwise
@@ -1527,6 +1568,8 @@ iface_audit() {
   local offload_str="offload=${offload_issue}"
   [[ -n "$rings_note" ]] && offload_str+=" $rings_note"
   printf " %s\n" "$offload_str"
+  if [[ -n "$layout_note" ]]; then printf "  qdisc: %s\n" "$(colorize yellow "$layout_note")"; fi
+  if [[ -n "$drops_note" ]]; then printf "  %s\n" "$(colorize yellow "$drops_note")"; fi
 
   # Jumbo frame (MTU) audit
   local current_mtu max_mtu mtu_status=""
@@ -1566,6 +1609,8 @@ iface_audit() {
   if [[ -n "$rings_note" ]]; then
     issues+=("$rings_note")
   fi
+  if [[ -n "$layout_note" ]]; then issues+=("$layout_note"); fi
+  if [[ -n "$drops_note" ]]; then issues+=("$drops_note"); fi
   if (( ${#issues[@]} > 0 )); then
     IF_ISSUES+=("$iface: ${issues[*]}")
   fi
@@ -1585,8 +1630,8 @@ iface_audit() {
     log_detail "-- ethtool -i $iface --"
     log_detail "$(ethtool -i "$iface" 2>/dev/null)"
   fi
-  log_detail "-- tc qdisc show dev $iface --"
-  log_detail "$(tc qdisc show dev "$iface" 2>/dev/null)"
+  log_detail "-- tc -s qdisc show dev $iface --"
+  log_detail "$(tc -s qdisc show dev "$iface" 2>/dev/null)"
 }
 
 iface_apply() {
@@ -1642,15 +1687,28 @@ fq_layout() {
 
 # Set fq on an interface. A new mq gives each queue the default qdisc, which is fq by now
 # (net.core.default_qdisc). The kernel leaves an mq as it is when asked to replace it with mq,
-# so set a single fq first. That also stays in place if mq fails.
+# so set a single fq first. That also stays in place if mq fails; it paces too, so warn and return 0.
+FQ_WARNED=""
 set_iface_fq() {
-  local iface="$1"
+  local iface="$1" now
   if [[ "$(get_iface_qdisc "$iface")" == "mq(fq)" ]]; then return 0; fi
-  tc qdisc replace dev "$iface" root fq >/dev/null 2>&1 || return 1
+  if ! tc qdisc replace dev "$iface" root fq >/dev/null 2>&1; then
+    log_warn "Failed to set qdisc fq on $iface (still $(get_iface_qdisc "$iface"))"
+    return 1
+  fi
   if [[ "$(fq_layout "$iface")" == "mq(fq)" ]]; then
     tc qdisc replace dev "$iface" root mq >/dev/null 2>&1 || true
     if ! qdisc_is_paced "$(get_iface_qdisc "$iface")"; then
-      tc qdisc replace dev "$iface" root fq >/dev/null 2>&1 || return 1
+      tc qdisc replace dev "$iface" root fq >/dev/null 2>&1 || true
+    fi
+    now=$(get_iface_qdisc "$iface")
+    if [[ "$now" != "mq(fq)" ]]; then
+      # apply can come here twice for an interface: warn once
+      if [[ " $FQ_WARNED " != *" $iface "* ]]; then
+        log_warn "Could not set fq on each queue of $iface (mq failed): all queues now share one ${now%% *}"
+        FQ_WARNED+=" $iface"
+      fi
+      qdisc_is_paced "$now" || return 1
     fi
   fi
 }
@@ -1735,7 +1793,7 @@ iface_apply_packet_pacing() {
   if set_iface_fq "$iface"; then
     log_info "Packet pacing enabled on $iface with $(get_iface_qdisc "$iface")"
   else
-    log_warn "Failed to apply fq qdisc to $iface for packet pacing"
+    log_warn "Packet pacing is not enabled on $iface"
   fi
 }
 

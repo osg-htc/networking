@@ -1704,6 +1704,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#issue-fq-drops-packets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Issue: fq Drops Packets
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#issue-pacing-configuration-lost-after-reboot" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3539,6 +3550,23 @@ sysctl<span class="w"> </span>-p
 <p>Monitor <code>tc -s qdisc show dev eth0</code> for dropped/delayed packets</p>
 </li>
 </ol>
+<h3 id="issue-fq-drops-packets">Issue: fq Drops Packets<a class="headerlink" href="#issue-fq-drops-packets" title="Permanent link">&para;</a></h3>
+<p><strong>Symptom</strong>: the <code>dropped</code> count in <code>tc -s qdisc show dev eth0</code> grows during transfers</p>
+<p><code>fq</code> holds at most 100 packets per flow (<code>flow_limit</code>) and 10,000 in total (<code>limit</code>), and drops what comes on top.
+The <code>flows_plimit</code> count shows how many drops came from the limit per flow. A few drops among millions of packets do no
+harm. The audit of <code>fasterdata-tuning.sh</code> reports drops above 0.001% of the packets.</p>
+<p><strong>Test</strong>: If <code>flows_plimit</code> accounts for the drops, try a higher limit. Save the current settings first
+(<code>fasterdata-tuning.sh --save-state</code>). On a multi-queue NIC, set it on each queue:</p>
+<div class="highlight"><pre><span></span><code><span class="nv">IF</span><span class="o">=</span>eth0
+sudo<span class="w"> </span>tc<span class="w"> </span>qdisc<span class="w"> </span>replace<span class="w"> </span>dev<span class="w"> </span><span class="nv">$IF</span><span class="w"> </span>root<span class="w"> </span>fq
+sudo<span class="w"> </span>tc<span class="w"> </span>qdisc<span class="w"> </span>replace<span class="w"> </span>dev<span class="w"> </span><span class="nv">$IF</span><span class="w"> </span>root<span class="w"> </span>handle<span class="w"> </span><span class="m">1</span>:<span class="w"> </span>mq
+<span class="k">for</span><span class="w"> </span>q<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="k">$(</span>seq<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span>ls<span class="w"> </span>-d<span class="w"> </span>/sys/class/net/<span class="nv">$IF</span>/queues/tx-*<span class="w"> </span><span class="p">|</span><span class="w"> </span>wc<span class="w"> </span>-l<span class="k">)</span><span class="s2">"</span><span class="k">)</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span>sudo<span class="w"> </span>tc<span class="w"> </span>qdisc<span class="w"> </span>replace<span class="w"> </span>dev<span class="w"> </span><span class="nv">$IF</span><span class="w"> </span>parent<span class="w"> </span><span class="m">1</span>:<span class="k">$(</span><span class="nb">printf</span><span class="w"> </span>%x<span class="w"> </span><span class="s2">"</span><span class="nv">$q</span><span class="s2">"</span><span class="k">)</span><span class="w"> </span>fq<span class="w"> </span>flow_limit<span class="w"> </span><span class="m">1000</span>
+<span class="k">done</span>
+</code></pre></div>
+<p>This lasts until the next reboot. Compare the drops, retransmissions and throughput before and after: a higher limit can
+also mean longer queues in the host. Retransmissions without drops here come from elsewhere, for example from a
+switch on the path.</p>
 <h3 id="issue-pacing-configuration-lost-after-reboot">Issue: Pacing Configuration Lost After Reboot<a class="headerlink" href="#issue-pacing-configuration-lost-after-reboot" title="Permanent link">&para;</a></h3>
 <p><strong>Solution</strong>: The <code>fasterdata-tuning.sh</code> apply mode creates a systemd service for persistence. Enable it:</p>
 <div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>systemctl<span class="w"> </span><span class="nb">enable</span><span class="w"> </span>ethtool-persist.service
