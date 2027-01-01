@@ -20,6 +20,7 @@ All notable changes to this repository will be documented in this file.
 - **`fasterdata-tuning.sh` v1.3.15**: New option `--group` applies only the named groups of settings, so that each can be tested on its own. `--apply-tcp-cc` is now also saved for the next boot.
 - **`fasterdata-tuning.sh` v1.3.16**: Fix the `tbf` rate cap, which was 8 times too high and so had no effect. Check any explicit rate before upgrading: it caps the whole interface.
 - **`fasterdata-tuning.sh` v1.3.17**: `--restore-state` restores qdisc options, single offloads and the allowed TCP algorithms, then checks the result and exits with status 2 if anything differs. Apply sets `fq` on each queue of a multi-queue NIC instead of one `fq` for the whole NIC. The audit recognises SMT without active sibling threads.
+- **`fasterdata-tuning.sh` v1.3.18**: Apply warns when a multi-queue NIC is left with one `fq` for all queues. The audit reports that layout and qdisc drops, also in `--json`.
 
 ## [1.5.5] - 2026-02-26
 
