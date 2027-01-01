@@ -417,6 +417,30 @@ Then reapply pacing with `fasterdata-tuning.sh` or `tc` command.
 
 1. Monitor `tc -s qdisc show dev eth0` for dropped/delayed packets
 
+### Issue: fq Drops Packets
+
+**Symptom**: the `dropped` count in `tc -s qdisc show dev eth0` grows during transfers
+
+`fq` holds at most 100 packets per flow (`flow_limit`) and 10,000 in total (`limit`), and drops what comes on top.
+The `flows_plimit` count shows how many drops came from the limit per flow. A few drops among millions of packets do no
+harm. The audit of `fasterdata-tuning.sh` reports drops above 0.001% of the packets.
+
+**Test**: If `flows_plimit` accounts for the drops, try a higher limit. Save the current settings first
+(`fasterdata-tuning.sh --save-state`). On a multi-queue NIC, set it on each queue:
+
+```bash
+IF=eth0
+sudo tc qdisc replace dev $IF root fq
+sudo tc qdisc replace dev $IF root handle 1: mq
+for q in $(seq 1 "$(ls -d /sys/class/net/$IF/queues/tx-* | wc -l)"); do
+  sudo tc qdisc replace dev $IF parent 1:$(printf %x "$q") fq flow_limit 1000
+done
+```
+
+This lasts until the next reboot. Compare the drops, retransmissions and throughput before and after: a higher limit can
+also mean longer queues in the host. Retransmissions without drops here come from elsewhere, for example from a
+switch on the path.
+
 ### Issue: Pacing Configuration Lost After Reboot
 
 **Solution**: The `fasterdata-tuning.sh` apply mode creates a systemd service for persistence. Enable it:

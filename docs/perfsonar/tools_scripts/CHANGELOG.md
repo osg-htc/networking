@@ -1,6 +1,20 @@
 <!-- markdownlint-disable MD024 -->
 <!-- Keep-a-changelog style: each release repeats the same section headings. -->
 
+## [Unreleased] - 2027-01-01 (fasterdata-tuning: fq layout and drops)
+
+- fasterdata-tuning.sh 1.3.18: apply warns if `fq` cannot be set on each queue
+  and the NIC keeps a single `fq` (found by NET2). Before, it reported success,
+  so a test could run with another layout than intended. It also warns if `fq`
+  cannot be set at all.
+- fasterdata-tuning.sh 1.3.18: the audit reports a single `fq` on a multi-queue
+  NIC. Hosts tuned with a version before 1.3.17 have this until the next apply.
+- fasterdata-tuning.sh 1.3.18: the audit reports qdisc drops above 0.001% of the
+  packets, and how many exceeded the per-flow limit of `fq`. New fields per
+  interface in `--json`: `qdisc_sent_packets`, `qdisc_drops` and
+  `fq_flow_limit_drops`.
+- packet-pacing.md: how to recognise `fq` drops and test a higher `flow_limit`.
+
 ## [Unreleased] - 2026-12-31 (fasterdata-tuning: complete and checked restore)
 
 - fasterdata-tuning.sh 1.3.17: `--restore-state` compares the host with the
